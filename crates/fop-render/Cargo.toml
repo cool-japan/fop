@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
-description = "Rendering backends for Apache FOP (PDF, SVG, etc.)"
+description = "Output backends of the fop XSL-FO processor: PDF, SVG, PostScript, PNG, JPEG and text"
 documentation = "https://docs.rs/fop-render"
 license.workspace = true
 repository.workspace = true
@@ -12,31 +12,50 @@ homepage.workspace = true
 categories = ["rendering", "graphics"]
 keywords = ["pdf", "rendering", "xsl-fo", "svg", "postscript"]
 readme = "README.md"
+exclude = ["/TODO.md"]
+
+[lints]
+workspace = true
 
 [features]
 default = ["raster"]
-raster = ["resvg", "usvg", "tiny-skia", "jpeg-encoder"]
+# Images contain the outlines of the letters, also of the standard fonts, which only
+# the system can supply
+raster = ["tiny-skia", "filtra", "harfrust", "oxiarc-jpeg", "system-fonts"]
+# Off by default: the front ends choose what a program contains
+system-fonts = ["fop-layout/system-fonts"]
+segment-icu = ["fop-layout/segment-icu"]
+woff = ["fop-layout/woff"]
+fs = ["fop-layout/fs"]
+tiff = ["fop-layout/tiff"]
+gif = ["fop-layout/gif"]
+hyphenation = ["fop-layout/hyphenation"]
 
 [dependencies]
 fop-types = { workspace = true }
+fop-context = { workspace = true }
+fop-resources = { workspace = true }
+fop-fonts = { workspace = true }
 fop-layout = { workspace = true }
 fop-core = { workspace = true }
-thiserror = { workspace = true }
 log = { workspace = true }
-png = { workspace = true }
-jpeg-decoder = { workspace = true }
 oxiarc-deflate = { workspace = true }
-ttf-parser = { workspace = true }
-subsetter = { workspace = true }
-resvg = { workspace = true, optional = true }
-usvg = { workspace = true, optional = true }
+oxiarc-jpeg = { workspace = true, optional = true }
+oxiarc-png = { workspace = true }
+read-fonts = { workspace = true }
 tiny-skia = { workspace = true, optional = true }
-jpeg-encoder = { workspace = true, optional = true }
+harfrust = { workspace = true, optional = true }
 aes = { workspace = true }
 cbc = { workspace = true }
 sha2 = { workspace = true }
 md-5 = { workspace = true }
 getrandom = { workspace = true }
+quick-xml = { workspace = true }
+stringprep = { workspace = true }
+unicode-normalization = { workspace = true }
+usvg = { workspace = true }
+simplecss = { workspace = true }
+filtra = { workspace = true, optional = true }
 
 # PDF encryption draws keys and file IDs from getrandom, which has no default
 # entropy source on this target; use the host's Web Crypto API.
@@ -44,7 +63,8 @@ getrandom = { workspace = true }
 getrandom = { workspace = true, features = ["wasm_js"] }
 
 [dev-dependencies]
-env_logger = { workspace = true }
+# The fonts of the computer
+fop-fonts = { workspace = true, features = ["system-fonts"] }
 # Used by the end-to-end font-subset round-trip test: it loads a generated PDF
 # back through the workspace's own pure-Rust PDF renderer to prove the embedded
 # subset's CIDToGIDMap / cmap / widths stay consistent (text + glyph rendering).

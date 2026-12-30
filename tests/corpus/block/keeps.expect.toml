@@ -1,0 +1,75 @@
+summary = """
+Keep conditions with strengths and components (XSL-FO 1.1, 4.8 and 7.20.3 to 7.20.5)."""
+
+[[check]]
+kind = "words"
+page = 1
+expect = "ALFA BRAVO CHARLIE"
+derivation = "The body is 60pt high, five lines of 12pt. Of the kept blocks only two would fit."
+
+[[check]]
+kind = "words"
+page = 2
+expect = "DELTA ECHO FOXTROT GOLF"
+derivation = "All three blocks are together on the next page, and the text goes on below them."
+
+[[check]]
+kind = "words"
+page = 3
+expect = "HOTEL INDIA JULIET KILO"
+derivation = "LIMA would be the fifth line, but MIKE the sixth, and they are kept together."
+
+[[check]]
+kind = "words"
+page = 4
+expect = "LIMA MIKE"
+derivation = "LIMA goes with the block after it."
+
+[[check]]
+kind = "words"
+page = 5
+expect = "NOVEMBER OSCAR PAPA QUEBEC"
+derivation = "SIERRA is the sixth line and takes ROMEO along."
+
+[[check]]
+kind = "words"
+page = 6
+expect = "ROMEO SIERRA"
+derivation = "ROMEO goes with the block after it."
+
+[[check]]
+kind = "words"
+page = 7
+expect = "TANGO UNIFORM VICTOR"
+derivation = "One of the five keeps between the six lines has to be broken: that of strength 2."
+
+[[check]]
+kind = "words"
+page = 8
+expect = "WHISKEY XRAY YANKEE"
+derivation = "The rest after the weakest keep."
+
+[[check]]
+kind = "words"
+page = 9
+expect = "ZULU ONE TWO"
+derivation = "As on page 1, with the within-column component."
+
+[[check]]
+kind = "words"
+page = 10
+expect = "THREE FOUR FIVE"
+derivation = "The kept blocks are together on the last page."
+
+[[check]]
+kind = "page-count"
+expect = 10
+derivation = "Five groups of two pages each."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "DELTA"
+left = 20
+baseline = 28.36
+derivation = "Top of the page: 20 + (12 + 0.472 x 10) / 2."

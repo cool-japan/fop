@@ -1,19 +1,23 @@
 //! FOP converter for WASM - the main JavaScript-facing API
 //!
 //! Provides `FopConverter` class that can be used from JavaScript to convert
-//! XSL-FO documents to PDF or SVG.
+//! XSL-FO documents to PDF, SVG or text.
 //!
-//! Because `FoArena<'a>` has a lifetime parameter (for property inheritance),
-//! it cannot be stored directly in `#[wasm_bindgen]` structs. Instead, we
-//! parse + layout + render in a single function call, which keeps the lifetime
-//! contained within the call stack.
+//! Each call parses, lays out and renders the document; nothing is kept between
+//! calls. The options are in [`FopProcessor`].
 
-use crate::error::fop_error_to_js;
+use crate::error::Failure;
+use crate::guard::guarded;
+use crate::js::{self, ConsoleSink};
+use crate::options::{self, Options};
+use crate::processor::FopProcessor;
+use fop::{CollectSink, EventSink, Format};
 use fop_core::FoTreeBuilder;
-use fop_layout::LayoutEngine;
-use fop_render::{PdfRenderer, SvgRenderer, TextRenderer};
-use std::io::Cursor;
+use std::sync::Arc;
 use wasm_bindgen::prelude::*;
+
+/// The name of the argument in errors
+const DOCUMENT: &str = "the document";
 
 /// FOP converter for JavaScript
 ///
@@ -26,7 +30,7 @@ use wasm_bindgen::prelude::*;
 /// ```
 #[wasm_bindgen]
 pub struct FopConverter {
-    /// Whether to enable verbose logging
+    /// Whether problems with the document are written to the console
     verbose: bool,
 }
 
@@ -38,7 +42,7 @@ impl FopConverter {
         Self { verbose: false }
     }
 
-    /// Enable or disable verbose logging
+    /// Sets whether problems with the document are written to the console
     #[wasm_bindgen(js_name = setVerbose)]
     pub fn set_verbose(&mut self, verbose: bool) {
         self.verbose = verbose;
@@ -52,26 +56,12 @@ impl FopConverter {
     /// # Returns
     /// PDF bytes as Uint8Array
     #[wasm_bindgen(js_name = convertToPdf)]
-    pub fn convert_to_pdf(&self, fo_xml: &str) -> Result<Vec<u8>, JsValue> {
-        // Parse
-        let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-        let arena = builder.parse(cursor).map_err(fop_error_to_js)?;
-
-        // Layout
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&arena).map_err(fop_error_to_js)?;
-
-        // Render
-        let renderer = PdfRenderer::new();
-        let pdf_doc = renderer
-            .render_with_fo(&area_tree, &arena)
-            .map_err(fop_error_to_js)?;
-
-        // Serialize
-        let pdf_bytes = pdf_doc.to_bytes().map_err(fop_error_to_js)?;
-
-        Ok(pdf_bytes)
+    pub fn convert_to_pdf(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "string")] fo_xml: &JsValue,
+    ) -> Result<Vec<u8>, JsValue> {
+        let fo_xml = &js::text(DOCUMENT, fo_xml)?;
+        Ok(self.convert(fo_xml, Format::Pdf)?)
     }
 
     /// Convert XSL-FO to SVG string (one-shot conversion)
@@ -82,23 +72,12 @@ impl FopConverter {
     /// # Returns
     /// SVG content as a string
     #[wasm_bindgen(js_name = convertToSvg)]
-    pub fn convert_to_svg(&self, fo_xml: &str) -> Result<String, JsValue> {
-        // Parse
-        let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-        let arena = builder.parse(cursor).map_err(fop_error_to_js)?;
-
-        // Layout
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&arena).map_err(fop_error_to_js)?;
-
-        // Render
-        let renderer = SvgRenderer::new();
-        let svg_content = renderer
-            .render_to_svg(&area_tree)
-            .map_err(fop_error_to_js)?;
-
-        Ok(svg_content)
+    pub fn convert_to_svg(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "string")] fo_xml: &JsValue,
+    ) -> Result<String, JsValue> {
+        let fo_xml = &js::text(DOCUMENT, fo_xml)?;
+        Ok(self.convert_to_string(fo_xml, Format::Svg)?)
     }
 
     /// Convert XSL-FO to plain text (one-shot conversion)
@@ -109,23 +88,12 @@ impl FopConverter {
     /// # Returns
     /// Plain text content
     #[wasm_bindgen(js_name = convertToText)]
-    pub fn convert_to_text(&self, fo_xml: &str) -> Result<String, JsValue> {
-        // Parse
-        let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-        let arena = builder.parse(cursor).map_err(fop_error_to_js)?;
-
-        // Layout
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&arena).map_err(fop_error_to_js)?;
-
-        // Render
-        let renderer = TextRenderer::new();
-        let text = renderer
-            .render_to_text(&area_tree)
-            .map_err(fop_error_to_js)?;
-
-        Ok(text)
+    pub fn convert_to_text(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "string")] fo_xml: &JsValue,
+    ) -> Result<String, JsValue> {
+        let fo_xml = &js::text(DOCUMENT, fo_xml)?;
+        Ok(self.convert_to_string(fo_xml, Format::Text)?)
     }
 
     /// Validate an XSL-FO document without rendering
@@ -135,17 +103,12 @@ impl FopConverter {
     ///
     /// # Returns
     /// Validation result as a JSON string
-    pub fn validate(&self, fo_xml: &str) -> Result<String, JsValue> {
-        let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-
-        match builder.parse(cursor) {
-            Ok(arena) => Ok(format!(r#"{{"valid": true, "nodes": {}}}"#, arena.len())),
-            Err(e) => Ok(format!(
-                r#"{{"valid": false, "error": "{}"}}"#,
-                e.to_string().replace('"', "\\\"")
-            )),
-        }
+    pub fn validate(
+        &self,
+        #[wasm_bindgen(unchecked_param_type = "string")] fo_xml: &JsValue,
+    ) -> Result<String, JsValue> {
+        let fo_xml = &js::text(DOCUMENT, fo_xml)?;
+        Ok(Self::validation(fo_xml)?)
     }
 
     /// Get version information
@@ -164,14 +127,18 @@ impl Default for FopConverter {
 ///
 /// Convenience function for simple one-off conversions.
 #[wasm_bindgen(js_name = convertFoToPdf)]
-pub fn convert_fo_to_pdf(fo_xml: &str) -> Result<Vec<u8>, JsValue> {
+pub fn convert_fo_to_pdf(
+    #[wasm_bindgen(unchecked_param_type = "string")] fo_xml: &JsValue,
+) -> Result<Vec<u8>, JsValue> {
     let converter = FopConverter::new();
     converter.convert_to_pdf(fo_xml)
 }
 
 /// One-shot SVG conversion function
 #[wasm_bindgen(js_name = convertFoToSvg)]
-pub fn convert_fo_to_svg(fo_xml: &str) -> Result<String, JsValue> {
+pub fn convert_fo_to_svg(
+    #[wasm_bindgen(unchecked_param_type = "string")] fo_xml: &JsValue,
+) -> Result<String, JsValue> {
     let converter = FopConverter::new();
     converter.convert_to_svg(fo_xml)
 }
@@ -179,7 +146,8 @@ pub fn convert_fo_to_svg(fo_xml: &str) -> Result<String, JsValue> {
 /// Get supported output formats
 #[wasm_bindgen(js_name = supportedFormats)]
 pub fn supported_formats() -> Vec<String> {
-    vec!["pdf".to_string(), "svg".to_string(), "text".to_string()]
+    let names = options::formats().map(|format| format.keyword().to_string());
+    names.collect()
 }
 
 // ============================================================================
@@ -187,90 +155,56 @@ pub fn supported_formats() -> Vec<String> {
 // ============================================================================
 
 impl FopConverter {
+    fn convert(&self, fo_xml: &str, format: Format) -> Result<Vec<u8>, Failure> {
+        let sink: Arc<dyn EventSink> = if self.verbose {
+            Arc::new(ConsoleSink)
+        } else {
+            Arc::new(CollectSink::default())
+        };
+        let options = Options::from(format);
+        #[cfg(target_arch = "wasm32")]
+        let options = js::with_date(options);
+        guarded(|| FopProcessor::new().convert_with(fo_xml.into(), options, sink)).flatten()
+    }
+
+    pub(crate) fn validation(fo_xml: &str) -> Result<String, Failure> {
+        Ok(match guarded(|| Self::fo_validate(fo_xml))? {
+            Ok(nodes) => format!(r#"{{"valid": true, "nodes": {nodes}}}"#),
+            Err(error) => {
+                let error = serde_json::Value::from(error);
+                format!(r#"{{"valid": false, "error": {error}}}"#)
+            }
+        })
+    }
+
+    fn convert_to_string(&self, fo_xml: &str, format: Format) -> Result<String, Failure> {
+        String::from_utf8(self.convert(fo_xml, format)?)
+            .map_err(|error| Failure::options(error.to_string()))
+    }
+
     /// Convert XSL-FO string to PDF bytes (native Rust API)
-    pub fn fo_to_pdf(fo_xml: &str) -> std::result::Result<Vec<u8>, String> {
-        let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-        let arena = builder.parse(cursor).map_err(|e| e.to_string())?;
-
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&arena).map_err(|e| e.to_string())?;
-
-        let renderer = PdfRenderer::new();
-        let pdf_doc = renderer
-            .render_with_fo(&area_tree, &arena)
-            .map_err(|e| e.to_string())?;
-
-        pdf_doc.to_bytes().map_err(|e| e.to_string())
+    pub fn fo_to_pdf(fo_xml: &str) -> Result<Vec<u8>, Failure> {
+        Self::new().convert(fo_xml, Format::Pdf)
     }
 
     /// Convert XSL-FO string to SVG string (native Rust API)
-    pub fn fo_to_svg(fo_xml: &str) -> std::result::Result<String, String> {
-        let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-        let arena = builder.parse(cursor).map_err(|e| e.to_string())?;
-
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&arena).map_err(|e| e.to_string())?;
-
-        let renderer = SvgRenderer::new();
-        renderer
-            .render_to_svg(&area_tree)
-            .map_err(|e| e.to_string())
+    pub fn fo_to_svg(fo_xml: &str) -> Result<String, Failure> {
+        Self::new().convert_to_string(fo_xml, Format::Svg)
     }
 
     /// Convert XSL-FO string to plain text (native Rust API)
-    pub fn fo_to_text(fo_xml: &str) -> std::result::Result<String, String> {
-        let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-        let arena = builder.parse(cursor).map_err(|e| e.to_string())?;
-
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&arena).map_err(|e| e.to_string())?;
-
-        let renderer = TextRenderer::new();
-        renderer
-            .render_to_text(&area_tree)
-            .map_err(|e| e.to_string())
+    pub fn fo_to_text(fo_xml: &str) -> Result<String, Failure> {
+        Self::new().convert_to_string(fo_xml, Format::Text)
     }
 
     /// Validate XSL-FO document and return node count (native Rust API)
-    pub fn fo_validate(fo_xml: &str) -> std::result::Result<usize, String> {
+    pub fn fo_validate(fo_xml: &str) -> Result<usize, String> {
         let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
         builder
-            .parse(cursor)
+            .parse_str(fo_xml)
             .map(|arena| arena.len())
             .map_err(|e| e.to_string())
     }
-}
-
-// ============================================================================
-// Internal implementation functions (testable without WASM runtime)
-// ============================================================================
-
-/// Internal implementation of FO-to-PDF conversion.
-/// Returns PDF bytes or an error string.
-pub fn convert_fo_to_pdf_internal(fo_xml: &str) -> Result<Vec<u8>, String> {
-    FopConverter::fo_to_pdf(fo_xml)
-}
-
-/// Internal implementation of FO-to-SVG conversion.
-/// Returns SVG string or an error string.
-pub fn convert_fo_to_svg_internal(fo_xml: &str) -> Result<String, String> {
-    FopConverter::fo_to_svg(fo_xml)
-}
-
-/// Internal implementation of FO-to-text conversion.
-/// Returns plain-text string or an error string.
-pub fn convert_fo_to_text_internal(fo_xml: &str) -> Result<String, String> {
-    FopConverter::fo_to_text(fo_xml)
-}
-
-/// Internal implementation of FO document validation.
-/// Returns node count on success, error string on failure.
-pub fn validate_fo_internal(fo_xml: &str) -> Result<usize, String> {
-    FopConverter::fo_validate(fo_xml)
 }
 
 // ============================================================================
@@ -407,12 +341,12 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // convert_fo_to_pdf_internal — happy paths
+    // fo_to_pdf — happy paths
     // ------------------------------------------------------------------
 
     #[test]
     fn test_convert_fo_to_pdf_basic() {
-        let result = convert_fo_to_pdf_internal(SIMPLE_FO);
+        let result = FopConverter::fo_to_pdf(SIMPLE_FO);
         assert!(result.is_ok(), "expected Ok, got {:?}", result.err());
         let bytes = result.expect("test: should succeed");
         assert!(!bytes.is_empty());
@@ -421,21 +355,21 @@ mod tests {
 
     #[test]
     fn test_pdf_contains_eof_marker() {
-        let bytes = convert_fo_to_pdf_internal(SIMPLE_FO).expect("test: should succeed");
+        let bytes = FopConverter::fo_to_pdf(SIMPLE_FO).expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
         assert!(s.contains("%%EOF"), "PDF must end with %%EOF marker");
     }
 
     #[test]
     fn test_pdf_minimum_size() {
-        let bytes = convert_fo_to_pdf_internal(SIMPLE_FO).expect("test: should succeed");
+        let bytes = FopConverter::fo_to_pdf(SIMPLE_FO).expect("test: should succeed");
         // A minimal PDF is several hundred bytes at least
         assert!(bytes.len() > 200, "PDF too small: {} bytes", bytes.len());
     }
 
     #[test]
     fn test_pdf_styled_document() {
-        let result = convert_fo_to_pdf_internal(STYLED_FO);
+        let result = FopConverter::fo_to_pdf(STYLED_FO);
         assert!(result.is_ok(), "styled PDF conversion should succeed");
         let bytes = result.expect("test: should succeed");
         assert!(bytes.starts_with(b"%PDF-"));
@@ -443,7 +377,7 @@ mod tests {
 
     #[test]
     fn test_pdf_table_document() {
-        let result = convert_fo_to_pdf_internal(TABLE_FO);
+        let result = FopConverter::fo_to_pdf(TABLE_FO);
         assert!(result.is_ok(), "table PDF conversion should succeed");
         let bytes = result.expect("test: should succeed");
         assert!(bytes.starts_with(b"%PDF-"));
@@ -469,7 +403,7 @@ mod tests {
     </fo:flow>
   </fo:page-sequence>
 </fo:root>"#;
-        let result = convert_fo_to_pdf_internal(fo);
+        let result = FopConverter::fo_to_pdf(fo);
         assert!(result.is_ok(), "multi-page PDF should succeed");
         let bytes = result.expect("test: should succeed");
         assert!(bytes.starts_with(b"%PDF-"));
@@ -491,7 +425,7 @@ mod tests {
     </fo:flow>
   </fo:page-sequence>
 </fo:root>"#;
-        let result = convert_fo_to_pdf_internal(fo);
+        let result = FopConverter::fo_to_pdf(fo);
         assert!(result.is_ok(), "Unicode content should convert to PDF");
     }
 
@@ -511,17 +445,17 @@ mod tests {
     </fo:flow>
   </fo:page-sequence>
 </fo:root>"#;
-        let result = convert_fo_to_pdf_internal(fo);
+        let result = FopConverter::fo_to_pdf(fo);
         assert!(result.is_ok(), "XML entities should be handled");
     }
 
     // ------------------------------------------------------------------
-    // convert_fo_to_pdf_internal — error paths
+    // fo_to_pdf — error paths
     // ------------------------------------------------------------------
 
     #[test]
     fn test_pdf_invalid_xml_errors() {
-        let result = convert_fo_to_pdf_internal("<bad");
+        let result = FopConverter::fo_to_pdf("<bad");
         assert!(result.is_err(), "malformed XML must produce an error");
     }
 
@@ -529,7 +463,7 @@ mod tests {
     fn test_pdf_empty_string_does_not_panic() {
         // Empty input is handled gracefully: may succeed with an empty document
         // or fail with a parse error — either is acceptable, but it must not panic.
-        let result = convert_fo_to_pdf_internal("");
+        let result = FopConverter::fo_to_pdf("");
         let _ = result; // Ok or Err is fine; no panic is the invariant
     }
 
@@ -540,18 +474,18 @@ mod tests {
 <root xmlns="http://example.com/wrong">
   <block>text</block>
 </root>"#;
-        let result = convert_fo_to_pdf_internal(fo);
+        let result = FopConverter::fo_to_pdf(fo);
         // Either error or empty-document fallback — must not panic
         let _ = result;
     }
 
     // ------------------------------------------------------------------
-    // convert_fo_to_svg_internal — happy paths
+    // fo_to_svg — happy paths
     // ------------------------------------------------------------------
 
     #[test]
     fn test_convert_fo_to_svg_basic() {
-        let result = convert_fo_to_svg_internal(SIMPLE_FO);
+        let result = FopConverter::fo_to_svg(SIMPLE_FO);
         assert!(result.is_ok(), "SVG conversion should succeed");
         let s = result.expect("test: should succeed");
         assert!(!s.is_empty());
@@ -560,31 +494,31 @@ mod tests {
 
     #[test]
     fn test_svg_contains_xmlns() {
-        let s = convert_fo_to_svg_internal(SIMPLE_FO).expect("test: should succeed");
+        let s = FopConverter::fo_to_svg(SIMPLE_FO).expect("test: should succeed");
         assert!(s.contains("xmlns"), "SVG must declare its namespace");
     }
 
     #[test]
     fn test_svg_styled_document() {
-        let result = convert_fo_to_svg_internal(STYLED_FO);
+        let result = FopConverter::fo_to_svg(STYLED_FO);
         assert!(result.is_ok(), "styled SVG conversion should succeed");
         assert!(result.expect("test: should succeed").contains("<svg"));
     }
 
     #[test]
     fn test_svg_table_document() {
-        let result = convert_fo_to_svg_internal(TABLE_FO);
+        let result = FopConverter::fo_to_svg(TABLE_FO);
         assert!(result.is_ok(), "table SVG conversion should succeed");
         assert!(result.expect("test: should succeed").contains("<svg"));
     }
 
     // ------------------------------------------------------------------
-    // convert_fo_to_svg_internal — error paths
+    // fo_to_svg — error paths
     // ------------------------------------------------------------------
 
     #[test]
     fn test_svg_invalid_xml_errors() {
-        let result = convert_fo_to_svg_internal("<<<invalid");
+        let result = FopConverter::fo_to_svg("<<<invalid");
         assert!(result.is_err(), "malformed XML must produce an SVG error");
     }
 
@@ -592,17 +526,17 @@ mod tests {
     fn test_svg_empty_string_does_not_panic() {
         // Empty input is handled gracefully: may succeed with an empty document
         // or fail with a parse error — either is acceptable, but it must not panic.
-        let result = convert_fo_to_svg_internal("");
+        let result = FopConverter::fo_to_svg("");
         let _ = result;
     }
 
     // ------------------------------------------------------------------
-    // convert_fo_to_text_internal — happy paths
+    // fo_to_text — happy paths
     // ------------------------------------------------------------------
 
     #[test]
     fn test_convert_fo_to_text_basic() {
-        let result = convert_fo_to_text_internal(SIMPLE_FO);
+        let result = FopConverter::fo_to_text(SIMPLE_FO);
         assert!(result.is_ok(), "text conversion should succeed");
         let text = result.expect("test: should succeed");
         assert!(!text.is_empty(), "converted text must not be empty");
@@ -610,7 +544,7 @@ mod tests {
 
     #[test]
     fn test_text_contains_block_content() {
-        let text = convert_fo_to_text_internal(SIMPLE_FO).expect("test: should succeed");
+        let text = FopConverter::fo_to_text(SIMPLE_FO).expect("test: should succeed");
         // The block "Hello from WASM!" must appear in plain-text output
         assert!(
             text.contains("Hello from WASM!"),
@@ -620,17 +554,17 @@ mod tests {
 
     #[test]
     fn test_text_invalid_xml_errors() {
-        let result = convert_fo_to_text_internal("<bad<bad");
+        let result = FopConverter::fo_to_text("<bad<bad");
         assert!(result.is_err(), "malformed XML must produce a text error");
     }
 
     // ------------------------------------------------------------------
-    // validate_fo_internal
+    // fo_validate
     // ------------------------------------------------------------------
 
     #[test]
     fn test_validate_valid_fo_returns_positive_count() {
-        let result = validate_fo_internal(SIMPLE_FO);
+        let result = FopConverter::fo_validate(SIMPLE_FO);
         assert!(result.is_ok(), "validation of valid FO should succeed");
         let count = result.expect("test: should succeed");
         assert!(count > 0, "valid FO must have at least one node");
@@ -638,7 +572,7 @@ mod tests {
 
     #[test]
     fn test_validate_invalid_xml_errors() {
-        let result = validate_fo_internal("<bad");
+        let result = FopConverter::fo_validate("<bad");
         assert!(result.is_err(), "invalid XML must fail validation");
     }
 
@@ -676,16 +610,16 @@ mod tests {
 
     #[test]
     fn test_pdf_and_svg_both_succeed_for_same_input() {
-        let pdf = convert_fo_to_pdf_internal(SIMPLE_FO);
-        let svg = convert_fo_to_svg_internal(SIMPLE_FO);
+        let pdf = FopConverter::fo_to_pdf(SIMPLE_FO);
+        let svg = FopConverter::fo_to_svg(SIMPLE_FO);
         assert!(pdf.is_ok(), "PDF must succeed");
         assert!(svg.is_ok(), "SVG must succeed");
     }
 
     #[test]
     fn test_repeated_pdf_conversions_are_consistent() {
-        let r1 = convert_fo_to_pdf_internal(SIMPLE_FO).expect("test: should succeed");
-        let r2 = convert_fo_to_pdf_internal(SIMPLE_FO).expect("test: should succeed");
+        let r1 = FopConverter::fo_to_pdf(SIMPLE_FO).expect("test: should succeed");
+        let r2 = FopConverter::fo_to_pdf(SIMPLE_FO).expect("test: should succeed");
         // Both should be valid PDFs of the same length (deterministic render)
         assert_eq!(
             r1.len(),
@@ -726,5 +660,18 @@ mod tests {
         let converter = FopConverter::new();
         let version = converter.version();
         assert!(version.contains("fop-wasm"));
+    }
+
+    /// A JavaScript string is decoded text. The encoding that its XML declaration
+    /// names described the bytes it came from and must not be applied again.
+    #[test]
+    fn test_declared_encoding_is_not_applied_to_a_string() {
+        let fo = SIMPLE_FO
+            .replace("UTF-8", "ISO-8859-1")
+            .replace("Hello from WASM!", "Grüße café");
+        let text = FopConverter::fo_to_text(&fo).expect("test: should succeed");
+        assert!(text.contains("Grüße café"), "text was {text:?}");
+        let svg = FopConverter::fo_to_svg(&fo).expect("test: should succeed");
+        assert!(svg.contains("Grüße"), "svg was {svg}");
     }
 }

@@ -1,0 +1,6 @@
+font=italic bold 12pt/1.5 "Times New Roman", serif
+margin=1em 2% 3mm auto
+border=thin solid #12345678
+width=max(10pt, 5cm - 2 * 1em)
+color=rgb(10%, 20, 30)
+background=linear-gradient(to right, red, blue)

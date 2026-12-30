@@ -1,0 +1,321 @@
+summary = "The manual of a machine in A5: contents, warnings in boxes with a sign, pictures, steps and a table of faults."
+
+[[check]]
+kind = "page-count"
+expect = 8
+derivation = """
+Cover and its empty back; contents and an empty page; 1.1 and 1.2 on a page each; 2.1 and 2.2 on
+a page each. Every part begins on an odd page."""
+
+[[check]]
+kind = "page-size"
+width = 419.53
+height = 595.28
+derivation = "148mm by 210mm."
+
+[[check]]
+kind = "anchor"
+page = 1
+word = "Pump"
+left = 54
+baseline = 178.15
+derivation = """
+Body top 24 + 30 = 54. The space of 100 is retained. 28pt in 34: (34 + 0.511 x 28) / 2 = 24.15."""
+
+[[check]]
+kind = "image"
+page = 1
+area = [128.76, 246.04, 308.76, 366.04]
+derivation = """
+180 wide, and 120 high because the picture has 12 by 8 pixels. It is in the middle of 54 to
+383.53, and 54 + 100 + 34 + 18 + 40 = 246 from the top, with a half-leading of 0.04."""
+
+[[check]]
+kind = "words"
+page = 2
+expect = "This page is empty on purpose."
+derivation = "force-page-count is even, and the master for blank pages has this header."
+
+[[check]]
+kind = "words"
+page = 4
+expect = "This page is empty on purpose."
+derivation = "The same after the contents."
+
+[[check]]
+kind = "words"
+page = 3
+expect = """
+Contents 3 Contents 1 Safety 5 1.1 Warnings 5 1.2 Parts 6 2 Use 7 2.1 Starting the pump 7
+2.2 Faults 8"""
+derivation = "The header with the marker of the page and its number, and six entries. Dots do not count."
+
+[[check]]
+kind = "anchor"
+page = 3
+word = "1"
+left = 54
+baseline = 92.3
+derivation = """
+The title is 20 high. Of the spaces of 10 after it and 6 before the entry, the greater one counts
+(4.3.1): 84 + 8.30."""
+
+[[check]]
+kind = "anchor"
+page = 3
+word = "1.1"
+left = 66
+baseline = 104.3
+derivation = "start-indent 12, one line further down."
+
+[[check]]
+kind = "anchor"
+page = 3
+word = "2"
+left = 54
+baseline = 134.3
+derivation = "Three lines and 6 of space below 84: 126 + 8.30."
+
+[[check]]
+kind = "anchor"
+page = 3
+word = "8"
+right = 383.53
+derivation = "The line is stretched to the edge, 419.53 - 36."
+
+[[check]]
+kind = "link"
+page = 3
+word = "Parts"
+to_page = 6
+derivation = "1.2 begins a page of its own."
+
+[[check]]
+kind = "bookmarks"
+expect = ["1 1 Safety @5", "2 1.2 Parts @6", "1 2 Use @7"]
+derivation = "The pages of the three headings."
+
+[[check]]
+kind = "words"
+page = 5
+within = [54, 24, 384, 40]
+expect = "1 Safety 5"
+derivation = "The first marker that begins on the page is that of the chapter."
+
+[[check]]
+kind = "rule"
+page = 5
+orientation = "horizontal"
+at = 38.25
+from = 54
+to = 383.53
+width = 0.5
+derivation = "Below the line of the header: 24 + 12 + 2 of padding, and half of the line."
+
+[[check]]
+kind = "anchor"
+page = 5
+word = "1.1"
+left = 54
+baseline = 131.07
+derivation = """
+20 for the title, 10 of space, two lines, 12 of space: 120. 12pt in 16: (16 + 0.511 x 12) / 2 = 11.07."""
+
+[[check]]
+kind = "fill"
+page = 5
+colour = "#b00020"
+area = [95.5, 149.5, 382.03, 167.5]
+derivation = """
+The title ends at 136. The greater of 4 and 12 of space: 148. margin-left="0pt" puts the
+border of the box at the edge (5.3.2), so that the box is 326.53 wide inside: from 54 + 1.5, less 40 for
+the column of the sign, to 383.53 - 1.5. The label is 3 + 12 + 3 high."""
+
+[[check]]
+kind = "style"
+page = 5
+word = "DANGER"
+font = "Helvetica-Bold"
+size = 9
+colour = "#ffffff"
+derivation = "Set on the label."
+
+[[check]]
+kind = "anchor"
+page = 5
+word = "DANGER"
+left = 99.5
+baseline = 160.8
+derivation = "4 of indent; 149.5 + 3 + 8.30."
+
+[[check]]
+kind = "anchor"
+page = 5
+word = "High"
+left = 99.5
+baseline = 177.8
+derivation = "167.5 + 2 + 8.30. The indents of the box do not come into its cells, because they are set to 0."
+
+[[check]]
+kind = "offset"
+page = 5
+from = "High"
+to = "Pull"
+dx = 0
+dy = 28
+derivation = "Two lines, and twice 2 of padding."
+
+[[check]]
+kind = "rule"
+page = 5
+orientation = "vertical"
+at = 54.75
+from = 148
+to = 213
+width = 1.5
+colour = "#c00000"
+derivation = "The left border of the box: 62 of content and twice 1.5."
+ends_tolerance = 1.6
+
+[[check]]
+kind = "fill"
+page = 5
+colour = "#7a5c00"
+area = [95.5, 226.5, 382.03, 244.5]
+derivation = "The first box ends at 213; 12 of space and the border."
+
+[[check]]
+kind = "rule"
+page = 5
+orientation = "horizontal"
+at = 272.79
+from = 54
+to = 383.53
+width = 1.5
+colour = "#c00000"
+derivation = """
+Here the sign makes the height of the row: 28 above the baseline, 0.207 x 9 = 1.86 below it, two
+half-leadings of (12 - 0.925 x 9) / 2 = 1.84, and 6 of padding on both sides are 45.54. The label
+and the text need 34 only. 226.5 + 45.54 + 0.75."""
+ends_tolerance = 1.6
+
+[[check]]
+kind = "words"
+page = 6
+within = [36, 24, 366, 40]
+expect = "6 Pump P 20"
+derivation = "An even page has the number on the outer side."
+
+[[check]]
+kind = "anchor"
+page = 6
+word = "1.2"
+left = 36
+baseline = 65.07
+derivation = "The margins change sides. The space of 12 is left out at the top of a page: 54 + 11.07."
+
+[[check]]
+kind = "image"
+page = 6
+area = [100.76, 74.04, 300.76, 174.04]
+derivation = "54 + 16 + 4 = 74; in the middle of 36 to 365.53."
+
+[[check]]
+kind = "anchor"
+page = 6
+word = "Figure"
+left = 137.73
+baseline = 186.58
+derivation = """
+The line of the picture is 100 + 0.21 + 0.08 high. 4 of space and 8.30. The caption is 126.06 wide:
+200.76 - 63.03."""
+
+[[check]]
+kind = "anchor"
+page = 6
+word = "Valve"
+left = 60
+baseline = 274.58
+derivation = """
+The caption ends at 190.28; 8 and two lines: 222.28; 8, three rows of 12, and 8.30. The first column is
+24 wide."""
+
+[[check]]
+kind = "words"
+page = 7
+within = [54, 24, 384, 40]
+expect = "2 Use 7"
+derivation = "The marker of the second chapter."
+
+[[check]]
+kind = "anchor"
+page = 7
+word = "Fill"
+left = 78
+baseline = 116.3
+derivation = """
+The title ends at 74; 12 of space, 16 for the heading, and the greater of 4 and 6: 108 + 8.30."""
+
+[[check]]
+kind = "style"
+page = 7
+word = "3."
+font = "Helvetica-Bold"
+size = 9
+derivation = "Set on the labels."
+
+[[check]]
+kind = "offset"
+page = 7
+from = "3."
+to = "4."
+dx = 0
+dy = 30
+derivation = "Step 3 has 483.7pt of text for a line of 305.53, which makes two lines, and 6 of space."
+
+[[check]]
+kind = "anchor"
+page = 8
+word = "Fault"
+left = 39.25
+baseline = 85.8
+derivation = """
+54 + 16 + 4 = 74; the line of 0.5 above the table, 3 of padding and 8.30. The line at the left has its
+middle at 36, so that half of it and the padding are before the text."""
+
+[[check]]
+kind = "rule"
+page = 8
+orientation = "horizontal"
+at = 92.75
+from = 36
+to = 365.53
+width = 0.5
+derivation = "Between the header and the body: 74 + 0.5 + 18 + 0.25."
+ends_tolerance = 0.6
+
+[[check]]
+kind = "rule"
+page = 8
+orientation = "horizontal"
+at = 111.25
+from = 116
+to = 365.53
+width = 0.5
+derivation = "18.5 further down. The first column has a cell over both rows, so there is no line."
+ends_tolerance = 0.6
+
+[[check]]
+kind = "anchor"
+page = 8
+word = "No"
+baseline = 113.55
+derivation = "In the middle of its two rows, whose texts are at 104.3 and 122.8."
+
+[[check]]
+kind = "anchor"
+page = 8
+word = "Replace"
+left = 259.25
+baseline = 159.8
+derivation = "36 + 80 + 140 + 3.25; the fourth row: 85.8 + 4 x 18.5."

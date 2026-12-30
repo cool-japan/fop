@@ -1,0 +1,111 @@
+summary = "Leaders: patterns, lengths and alignment (XSL-FO 1.1, 6.6.9 and 7.22)."
+
+[[check]]
+kind = "same-line"
+expect = "T1 P1"
+derivation = "Dots are no words."
+
+[[check]]
+kind = "anchor"
+word = "P1"
+right = 280
+baseline = 28.36
+derivation = "The leader takes what the justified line has left. Courier: (12 + 4.72) / 2 = 8.36 below 20."
+
+[[check]]
+kind = "anchor"
+word = "P2"
+left = 94
+baseline = 40.36
+derivation = "Three characters of 6, the leader of 50 and a space."
+
+[[check]]
+kind = "rule"
+orientation = "horizontal"
+at = 39.86
+from = 38
+to = 88
+colour = "#cc0000"
+width = 1
+derivation = "It is 1pt thick and stands on the baseline at 40.36."
+
+[[check]]
+kind = "anchor"
+word = "P3"
+left = 104
+baseline = 52.36
+derivation = "A leader of 60. A pattern of no width is taken as use-font-metrics."
+
+[[check]]
+kind = "anchor"
+word = "P4"
+left = 104
+baseline = 64.36
+derivation = "As in the line above."
+
+[[check]]
+kind = "anchor"
+word = "ab"
+nth = 1
+left = 38
+baseline = 64.36
+derivation = "Every 20 from the start of the leader; the last one needs 12 and ends at 90 of 98."
+
+[[check]]
+kind = "anchor"
+word = "ab"
+nth = 2
+left = 58
+baseline = 64.36
+derivation = "Every 20 from the start of the leader; the last one needs 12 and ends at 90 of 98."
+
+[[check]]
+kind = "anchor"
+word = "ab"
+nth = 3
+left = 78
+baseline = 64.36
+derivation = "Every 20 from the start of the leader; the last one needs 12 and ends at 90 of 98."
+
+[[check]]
+kind = "rule"
+orientation = "horizontal"
+at = 75.86
+from = 100
+to = 200
+colour = "#0000cc"
+width = 1
+derivation = """
+The leader has 100 at most. The two spaces share the rest: 260 - 4 x 6 - 100 is 136, so that
+each is 68 wide, and the leader begins at 20 + 12 + 68."""
+
+[[check]]
+kind = "anchor"
+word = "P5"
+right = 280
+baseline = 76.36
+derivation = "The line is justified."
+
+[[check]]
+kind = "anchor"
+word = "cd"
+nth = 1
+left = 40
+baseline = 88.36
+derivation = "Multiples of 20 from the start of the body at 20, inside of the leader from 38 to 98."
+
+[[check]]
+kind = "anchor"
+word = "cd"
+nth = 2
+left = 60
+baseline = 88.36
+derivation = "Multiples of 20 from the start of the body at 20, inside of the leader from 38 to 98."
+
+[[check]]
+kind = "anchor"
+word = "cd"
+nth = 3
+left = 80
+baseline = 88.36
+derivation = "Multiples of 20 from the start of the body at 20, inside of the leader from 38 to 98."

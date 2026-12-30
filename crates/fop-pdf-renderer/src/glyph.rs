@@ -1,8 +1,12 @@
 //! Glyph outline rendering helpers
 //!
-//! Bridges ttf_parser's outline callbacks to tiny_skia path construction,
+//! Bridges the outline callbacks of `read-fonts` to tiny_skia path construction,
 //! and resolves Standard-14 font substitutes from the local system.
 
+use crate::face::{component_glyph, Face, MAX_COMPONENT_DEPTH};
+use crate::font::{Family, Standard14};
+use read_fonts::model::glyph::outline::PathSink;
+use read_fonts::tables::glyf::Glyph;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -11,28 +15,52 @@ use std::sync::OnceLock;
 // OutlinePathBuilder
 // ---------------------------------------------------------------------------
 
-/// Adapts ttf_parser's OutlineBuilder callbacks to a tiny_skia PathBuilder.
+/// Collects the outline of a glyph in a tiny_skia PathBuilder.
 /// Paths are emitted in font design units; the caller applies a Transform
 /// that scales from design units to screen pixels.
 pub struct OutlinePathBuilder {
+    /// The path so far
     pub builder: tiny_skia::PathBuilder,
 }
 
-impl ttf_parser::OutlineBuilder for OutlinePathBuilder {
-    fn move_to(&mut self, x: f32, y: f32) {
+impl OutlinePathBuilder {
+    /// Begin a contour
+    pub fn move_to(&mut self, x: f32, y: f32) {
         self.builder.move_to(x, y);
     }
-    fn line_to(&mut self, x: f32, y: f32) {
+    /// Add a straight line
+    pub fn line_to(&mut self, x: f32, y: f32) {
         self.builder.line_to(x, y);
     }
-    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+    /// Add a quadratic curve with the control point (`x1`, `y1`)
+    pub fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
         self.builder.quad_to(x1, y1, x, y);
     }
-    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+    /// Add a cubic curve with two control points
+    pub fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
         self.builder.cubic_to(x1, y1, x2, y2, x, y);
     }
-    fn close(&mut self) {
+    /// End a contour
+    pub fn close(&mut self) {
         self.builder.close();
+    }
+}
+
+impl PathSink for OutlinePathBuilder {
+    fn move_to(&mut self, x: f32, y: f32) {
+        Self::move_to(self, x, y);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        Self::line_to(self, x, y);
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        Self::quad_to(self, x1, y1, x, y);
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        Self::curve_to(self, x1, y1, x2, y2, x, y);
+    }
+    fn close(&mut self) {
+        Self::close(self);
     }
 }
 
@@ -40,49 +68,82 @@ impl ttf_parser::OutlineBuilder for OutlinePathBuilder {
 // Standard-14 font substitute resolution
 // ---------------------------------------------------------------------------
 
-/// Ordered substitute family names for each Standard-14 PDF font name.
-fn standard14_substitutes(base_font: &str) -> &'static [&'static str] {
-    match base_font {
-        "Helvetica" | "Helvetica-Oblique" => &[
-            "Arial",
-            "Liberation Sans",
-            "DejaVu Sans",
-            "Nimbus Sans",
-            "FreeSans",
+/// Bounds the cost of composite glyphs.
+///
+/// A TrueType glyph may consist of other glyphs, again and again. A small font
+/// can thus describe an outline of 2^32 parts.
+#[derive(Debug, Default)]
+pub(crate) struct GlyphCosts {
+    /// Number of points with all components; `None` if the glyph is invalid
+    points: HashMap<u16, Option<u64>>,
+}
+
+impl GlyphCosts {
+    /// Largest number of points in a glyph that is drawn
+    const MAX_POINTS: u64 = 500_000;
+
+    /// Number of points in the outline of a glyph; `None` if it is invalid or
+    /// too large to be drawn
+    pub(crate) fn drawable_points(&mut self, face: &Face<'_>, glyph: u16) -> Option<u64> {
+        self.count(face, glyph, 0)
+            .filter(|&points| points <= Self::MAX_POINTS)
+    }
+
+    fn count(&mut self, face: &Face<'_>, glyph: u16, depth: usize) -> Option<u64> {
+        if let Some(known) = self.points.get(&glyph) {
+            return *known;
+        }
+        if depth >= MAX_COMPONENT_DEPTH {
+            return None;
+        }
+        // A glyph that contains itself finds this entry.
+        self.points.insert(glyph, None);
+        let count = match face.glyph(glyph).ok()? {
+            None => 0,
+            Some(Glyph::Simple(simple)) => simple.num_points() as u64,
+            Some(Glyph::Composite(composite)) => {
+                let mut total = 0u64;
+                for (component, _) in composite.component_glyphs_and_flags() {
+                    let points = self.count(face, component_glyph(component).ok()?, depth + 1)?;
+                    // One more, so that components without points have a cost as well
+                    total = total.saturating_add(points + 1);
+                }
+                total
+            }
+        };
+        self.points.insert(glyph, Some(count));
+        Some(count)
+    }
+}
+
+/// Names of installed font families that can stand in for a standard font, in
+/// order of preference
+fn substitute_families(family: Family) -> &'static [&'static str] {
+    match family {
+        Family::Helvetica => &[
+            "arial",
+            "liberation sans",
+            "nimbus sans",
+            "freesans",
+            "dejavu sans",
         ],
-        "Helvetica-Bold" | "Helvetica-BoldOblique" => &[
-            "Arial Bold",
-            "Liberation Sans Bold",
-            "DejaVu Sans Bold",
-            "Nimbus Sans Bold",
+        Family::Times => &[
+            "times new roman",
+            "liberation serif",
+            "nimbus roman",
+            "freeserif",
+            "dejavu serif",
         ],
-        "Times-Roman" | "Times-Italic" => &[
-            "Times New Roman",
-            "Liberation Serif",
-            "DejaVu Serif",
-            "Nimbus Roman",
-            "FreeSerif",
+        Family::Courier => &[
+            "courier new",
+            "liberation mono",
+            "nimbus mono ps",
+            "nimbus mono",
+            "freemono",
+            "dejavu sans mono",
         ],
-        "Times-Bold" | "Times-BoldItalic" => &[
-            "Times New Roman Bold",
-            "Liberation Serif Bold",
-            "DejaVu Serif Bold",
-        ],
-        "Courier" | "Courier-Oblique" => &[
-            "Courier New",
-            "Liberation Mono",
-            "DejaVu Sans Mono",
-            "Nimbus Mono",
-            "FreeMono",
-        ],
-        "Courier-Bold" | "Courier-BoldOblique" => &[
-            "Courier New Bold",
-            "Liberation Mono Bold",
-            "DejaVu Sans Mono Bold",
-        ],
-        "Symbol" => &["Symbol", "OpenSymbol", "Standard Symbols PS"],
-        "ZapfDingbats" => &["Dingbats", "ZapfDingbats", "D050000L"],
-        _ => &[],
+        Family::Symbol => &["symbol", "standard symbols ps", "opensymbol"],
+        Family::ZapfDingbats => &["dingbats", "zapfdingbats", "d050000l"],
     }
 }
 
@@ -101,7 +162,10 @@ fn system_font_dirs() -> Vec<PathBuf> {
 
     #[cfg(target_os = "windows")]
     {
-        dirs.push(PathBuf::from(r"C:\Windows\Fonts"));
+        // Windows can be on another drive.
+        if let Some(windows) = std::env::var_os("WINDIR") {
+            dirs.push(PathBuf::from(windows).join("Fonts"));
+        }
         if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
             dirs.push(
                 PathBuf::from(local_app_data)
@@ -127,103 +191,102 @@ fn system_font_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// Walk a directory recursively and collect `(family_name_lowercase, (path, ttc_index))` pairs.
-fn scan_font_dir(dir: &std::path::Path, out: &mut HashMap<String, (PathBuf, u32)>) {
-    let read_dir = match std::fs::read_dir(dir) {
-        Ok(rd) => rd,
-        Err(_) => return,
+/// An installed font face
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Substitute {
+    /// Font file
+    pub path: PathBuf,
+    /// Index of the face in a font collection, otherwise 0
+    pub face_index: u32,
+    /// Whether the face is as bold and as slanted as requested
+    pub exact_style: bool,
+}
+
+/// Family name in lower case, bold, italic
+type FaceKey = (String, bool, bool);
+
+/// Deepest directory level that is searched for fonts
+const MAX_DIRECTORY_DEPTH: usize = 16;
+
+/// Collect the font files below a directory
+fn find_font_files(dir: &std::path::Path, depth: usize, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
     };
-    for entry in read_dir.flatten() {
+    for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
-            scan_font_dir(&path, out);
+            if depth < MAX_DIRECTORY_DEPTH {
+                find_font_files(&path, depth + 1, out);
+            }
             continue;
         }
-        let ext = path
+        let is_font = path
             .extension()
             .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if !matches!(ext.as_str(), "ttf" | "otf" | "ttc") {
-            continue;
+            .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "ttf" | "otf" | "ttc"));
+        if is_font {
+            out.push(path);
         }
-        let bytes = match std::fs::read(&path) {
-            Ok(b) => b,
-            Err(_) => continue,
-        };
-        // Try up to 4 TTC face indices
-        for ttc_index in 0u32..4 {
-            let face = match ttf_parser::Face::parse(&bytes, ttc_index) {
-                Ok(f) => f,
-                Err(_) => break,
+    }
+}
+
+/// Global system font scan result
+static SYSTEM_FONTS: OnceLock<HashMap<FaceKey, (PathBuf, u32)>> = OnceLock::new();
+
+fn system_fonts() -> &'static HashMap<FaceKey, (PathBuf, u32)> {
+    SYSTEM_FONTS.get_or_init(|| {
+        let mut files = Vec::new();
+        for dir in system_font_dirs() {
+            find_font_files(&dir, 0, &mut files);
+        }
+        // Directory order varies; the choice of a face must not.
+        files.sort();
+        let mut faces = HashMap::new();
+        for path in files {
+            let Ok(bytes) = std::fs::read(&path) else {
+                continue;
             };
-            // Extract family name (name ID 1)
-            for name_record in face.names() {
-                if name_record.name_id == ttf_parser::name_id::FAMILY {
-                    if let Some(family) = name_record.to_string() {
-                        let key = family.to_lowercase();
-                        out.entry(key).or_insert_with(|| (path.clone(), ttc_index));
-                    }
+            // Try up to 4 TTC face indices
+            for index in 0u32..4 {
+                let Ok(face) = Face::parse(&bytes, index) else {
+                    break;
+                };
+                for family in face.families() {
+                    let key = (family.to_lowercase(), face.is_bold(), face.is_italic());
+                    faces.entry(key).or_insert_with(|| (path.clone(), index));
                 }
             }
         }
-    }
-}
-
-/// Global system font scan result: `family_name_lowercase` → `(path, ttc_index)`.
-static SYSTEM_FONT_SCAN: OnceLock<HashMap<String, (PathBuf, u32)>> = OnceLock::new();
-
-fn get_system_font_scan() -> &'static HashMap<String, (PathBuf, u32)> {
-    SYSTEM_FONT_SCAN.get_or_init(|| {
-        let mut map: HashMap<String, (PathBuf, u32)> = HashMap::new();
-        for dir in system_font_dirs() {
-            scan_font_dir(&dir, &mut map);
-        }
-        map
+        faces
     })
 }
 
-type ResolvedFontMap = HashMap<String, Option<(PathBuf, u32)>>;
-
-/// Per-base-font resolved result cache: `base_font` → `Option<(PathBuf, ttc_index)>`.
-static RESOLVED_CACHE: OnceLock<std::sync::Mutex<ResolvedFontMap>> = OnceLock::new();
-
-fn get_resolved_cache() -> &'static std::sync::Mutex<ResolvedFontMap> {
-    RESOLVED_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
-}
-
-/// Returns `(path, ttc_index)` for a substitute font for the given Standard-14
-/// base font name, or `None` if no substitute can be found on this system.
-/// Results are cached after the first call.
-pub fn resolve_standard14_substitute(base_font: &str) -> Option<(PathBuf, u32)> {
-    // Check per-base-font cache first
-    {
-        let cache = get_resolved_cache();
-        if let Ok(guard) = cache.lock() {
-            if let Some(cached) = guard.get(base_font) {
-                return cached.clone();
-            }
-        }
-    }
-
-    // Not yet cached — resolve against the system scan
-    let scan = get_system_font_scan();
-    let substitutes = standard14_substitutes(base_font);
-
-    let result = substitutes.iter().find_map(|&family| {
-        let key = family.to_lowercase();
-        scan.get(&key).cloned()
-    });
-
-    // Store in per-base-font cache
-    {
-        let cache = get_resolved_cache();
-        if let Ok(mut guard) = cache.lock() {
-            guard.insert(base_font.to_string(), result.clone());
-        }
-    }
-
-    result
+/// Find an installed font to use for a standard font that is not embedded.
+///
+/// `None` if `base_font` is not one of the 14 standard fonts or if no suitable
+/// family is installed.
+pub fn resolve_standard14_substitute(base_font: &str) -> Option<Substitute> {
+    let font = Standard14::from_name(base_font)?;
+    let families = substitute_families(font.family);
+    // Prefer the right style in a less similar family over a wrong style.
+    let styles = [
+        (font.bold, font.italic),
+        (font.bold, !font.italic),
+        (!font.bold, font.italic),
+        (!font.bold, !font.italic),
+    ];
+    styles.iter().find_map(|&(bold, italic)| {
+        families.iter().find_map(|&family| {
+            let key = (family.to_string(), bold, italic);
+            let (path, face_index) = system_fonts().get(&key)?;
+            Some(Substitute {
+                path: path.clone(),
+                face_index: *face_index,
+                exact_style: (bold, italic) == (font.bold, font.italic),
+            })
+        })
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -239,10 +302,10 @@ mod tests {
         let mut b = OutlinePathBuilder {
             builder: tiny_skia::PathBuilder::new(),
         };
-        ttf_parser::OutlineBuilder::move_to(&mut b, 0.0, 0.0);
-        ttf_parser::OutlineBuilder::line_to(&mut b, 100.0, 0.0);
-        ttf_parser::OutlineBuilder::line_to(&mut b, 100.0, 100.0);
-        ttf_parser::OutlineBuilder::close(&mut b);
+        b.move_to(0.0, 0.0);
+        b.line_to(100.0, 0.0);
+        b.line_to(100.0, 100.0);
+        b.close();
         // finish() returns Some if path is non-empty
         assert!(b.builder.finish().is_some());
     }
@@ -254,12 +317,30 @@ mod tests {
 
     #[test]
     fn test_resolve_helvetica_consistent() {
-        // Two calls return the same result (cached)
-        let r1 = resolve_standard14_substitute("Helvetica");
-        let r2 = resolve_standard14_substitute("Helvetica");
-        assert_eq!(r1.is_some(), r2.is_some());
-        if let (Some(p1), Some(p2)) = (&r1, &r2) {
-            assert_eq!(p1.0, p2.0);
+        // Two calls return the same result
+        assert_eq!(
+            resolve_standard14_substitute("Helvetica"),
+            resolve_standard14_substitute("Helvetica")
+        );
+    }
+
+    /// Bold and regular used to be confused: only the family name was compared.
+    #[test]
+    fn test_substitute_has_the_requested_style() {
+        for (name, bold, italic) in [
+            ("Helvetica", false, false),
+            ("Helvetica-Bold", true, false),
+            ("Times-Italic", false, true),
+            ("Courier-BoldOblique", true, true),
+        ] {
+            // Which fonts are installed depends on the machine.
+            let Some(substitute) = resolve_standard14_substitute(name) else {
+                continue;
+            };
+            let bytes = std::fs::read(&substitute.path).expect("test: read font");
+            let face = Face::parse(&bytes, substitute.face_index).expect("test: parse font");
+            let style = (face.is_bold(), face.is_italic());
+            assert_eq!(style == (bold, italic), substitute.exact_style, "{name}");
         }
     }
 }

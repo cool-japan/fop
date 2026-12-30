@@ -1,0 +1,109 @@
+summary = """
+List items are broken across pages, on both sides at the same time (XSL-FO 1.1, 4.8, 6.8.3 and 7.20)."""
+
+[[check]]
+kind = "words"
+page = 1
+expect = "1. ABBEY BACON CABIN DAILY EAGLE"
+derivation = "A word is 30pt wide and the body 36pt: a line for each word, and five lines on a page."
+
+[[check]]
+kind = "words"
+page = 2
+expect = "FABLE GIANT HABIT ICING JELLY"
+derivation = "The body goes on without its label."
+
+[[check]]
+kind = "words"
+page = 3
+expect = "KARMA LABEL AFTER"
+derivation = "Two lines are left, which are enough for the 2 widows."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "FABLE"
+left = 44
+baseline = 28.36
+derivation = "20 + 24. The baseline is (12 + 4.72) / 2 = 8.36 below the top."
+
+[[check]]
+kind = "anchor"
+page = 3
+word = "AFTER"
+left = 20
+baseline = 52.36
+derivation = "It follows the two lines of the item."
+
+[[check]]
+kind = "words"
+page = 4
+expect = "ACE HORSE ACT INDEX ADD JEWEL AGE AID"
+derivation = "A word of three letters needs the 18pt of a label. The three lines of the body are beside the first ones."
+
+[[check]]
+kind = "words"
+page = 5
+expect = "AIM AIR 2. KNIFE"
+derivation = "The other two lines of the label. The next item follows."
+
+[[check]]
+kind = "anchor"
+page = 5
+word = "AIM"
+left = 20
+baseline = 28.36
+derivation = "The label goes on at the top of the page."
+
+[[check]]
+kind = "anchor"
+page = 5
+word = "KNIFE"
+left = 44
+baseline = 52.36
+derivation = "It follows the longer side of the item before, not the shorter one."
+
+[[check]]
+kind = "words"
+page = 6
+expect = "3. LEMON - MAIL - NAIL OATH"
+derivation = "Four lines. One of three would be a single orphan."
+
+[[check]]
+kind = "words"
+page = 7
+expect = "- PATH ROAD SALT"
+derivation = "The whole item, with its label."
+
+[[check]]
+kind = "anchor"
+page = 7
+word = "-"
+left = 44
+baseline = 28.36
+derivation = "20 + 24 of the outer list."
+
+[[check]]
+kind = "anchor"
+page = 7
+word = "PATH"
+left = 56
+baseline = 28.36
+derivation = "44 + 12."
+
+[[check]]
+kind = "words"
+page = 8
+expect = "4. TABLE ULTRA VALVE"
+derivation = "Three lines, and no part of the item that is kept together."
+
+[[check]]
+kind = "words"
+page = 9
+expect = "5. WAGON YACHT ZEBRA"
+derivation = "The whole item."
+
+[[check]]
+kind = "page-count"
+expect = 9
+derivation = "Three pages for the first list, and two for each of the others."

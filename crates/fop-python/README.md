@@ -1,358 +1,249 @@
-# fop-python
+# fop2: XSL-FO for Python
 
 [![PyPI](https://img.shields.io/pypi/v/fop2.svg)](https://pypi.org/project/fop2/)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/cool-japan/fop/blob/master/LICENSE)
-[![Python](https://img.shields.io/badge/python-3.8%2B-blue.svg)](https://www.python.org/)
-[![PyO3](https://img.shields.io/badge/PyO3-0.29-orange.svg)](https://pyo3.rs/)
 
-Python bindings for [FOP](https://github.com/cool-japan/fop) — a high-performance, pure-Rust XSL-FO processor that converts XSL-FO (Extensible Stylesheet Language Formatting Objects) documents to PDF, SVG, and plain text output.
+Converts XSL-FO documents, or XML with an XSLT stylesheet, to PDF, PostScript, SVG,
+PNG, JPEG and plain text. The package is called `fop2` on PyPI, and the module is
+called `fop`.
 
-This crate is part of the **COOLJAPAN FOP ecosystem** and is built with [PyO3](https://pyo3.rs/), providing a native Python extension that needs no Java.
+These are the Python bindings of [COOLJAPAN FOP](https://github.com/cool-japan/fop),
+an independent XSL-FO processor in Rust. It is not a product of the Apache
+Software Foundation.
 
-> **Note:** The PyPI package name is **`fop2`** (install with `pip install fop2`), but you import it as **`import fop`** in Python.
-
-> **v0.1.3** — released **2026-12-30**: one wheel per platform works with every CPython from 3.8 on (PyO3 0.29); long documents are split into pages; tables, lists, nested blocks, and images in blocks are laid out; the PDF contains bookmarks, working links, the document language, and XMP metadata.
-
----
-
-## Description
-
-`fop-python` exposes the full FOP conversion pipeline to Python via a native extension module. The PyPI package is published as **`fop2`**, and it contains a native module that is imported as `fop` from Python. The bindings cover:
-
-- XSL-FO string to PDF bytes
-- XSL-FO string to SVG string
-- XSL-FO string to plain text string
-- File-to-file conversion with automatic format detection
-- Check that an XSL-FO document can be parsed
-- `FopConverter` class for many conversions
-- Module-level one-shot convenience functions
-
-The implementation delegates to the same Rust pipeline used throughout the FOP workspace:
-
-```
-XSL-FO XML  -->  FO Tree  -->  Area Tree  -->  PDF / SVG / Text
- (fop-core)    (fop-layout)   (fop-render)
-```
-
----
-
-## Features
-
-| Feature | Description |
-|---------|-------------|
-| `FopConverter` class | Converter object — instantiate once, convert many documents |
-| `convert_to_pdf(fo_xml)` | Convert an XSL-FO string to raw PDF bytes |
-| `convert_to_svg(fo_xml)` | Convert an XSL-FO string to an SVG string |
-| `convert_to_text(fo_xml)` | Convert an XSL-FO string to plain text |
-| `convert_file(input, output)` | Convert a `.fo` file to PDF/SVG/TXT (format inferred from extension) |
-| `validate(fo_xml)` | Parse an XSL-FO document; returns `(valid, node_count, error)` |
-| `version()` | Return the crate version string |
-| Module-level one-shot functions | `fop.convert_to_pdf()`, `fop.convert_to_svg()`, `fop.version()` |
-| `verbose` property | Has no effect yet |
-
-PDF text is set in Helvetica, so only Western European characters can be printed; others become `?`. More limits are listed in [docs/LIMITATIONS.md](https://github.com/cool-japan/fop/blob/master/docs/LIMITATIONS.md).
-
----
+**Check the output of version 0.2.0 before you use it.** What does not
+work yet is in [LIMITATIONS.md](https://github.com/cool-japan/fop/blob/master/docs/LIMITATIONS.md).
 
 ## Installation
 
-### Via pip (from PyPI)
+```bash
+pip install fop2                 # the published version
+```
+
+or from the source, with Rust 1.89, Python 3.9 or later and
+[maturin](https://www.maturin.rs/), in a virtual environment:
 
 ```bash
-pip install fop2
+cd crates/fop-python
+maturin develop --release
 ```
 
-> **Package name vs import name:** The pip package is `fop2`, but you import it as `fop` in Python:
-> ```python
-> # Install:  pip install fop2
-> # Import:
-> import fop
-> ```
-
-### From source (using maturin)
-
-```bash
-# Install maturin
-pip install maturin
-
-# Clone the repository
-git clone https://github.com/cool-japan/fop.git
-cd fop/crates/fop-python
-
-# Build and install into the active virtual environment
-maturin develop
-```
-
----
-
-## Python Usage
-
-### Importing the module
-
-```python
-import fop
-```
-
-### Using the `FopConverter` class
-
-`FopConverter` is the primary API. Instantiate it once and reuse it for multiple conversions:
+## Usage
 
 ```python
 import fop
 
-# Create a converter instance
-converter = fop.FopConverter()
-
-# Inspect the object
-print(repr(converter))  # FopConverter(verbose=false)
-```
-
-### Converting XSL-FO to PDF
-
-```python
-import fop
-
-fo_xml = """<?xml version="1.0" encoding="UTF-8"?>
+fo = """<?xml version="1.0"?>
 <fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
   <fo:layout-master-set>
-    <fo:simple-page-master master-name="A4"
-                           page-width="210mm" page-height="297mm"
-                           margin-top="20mm" margin-bottom="20mm"
-                           margin-left="25mm" margin-right="25mm">
+    <fo:simple-page-master master-name="A4" page-width="210mm" page-height="297mm"
+                           margin="20mm">
       <fo:region-body/>
     </fo:simple-page-master>
   </fo:layout-master-set>
   <fo:page-sequence master-reference="A4">
     <fo:flow flow-name="xsl-region-body">
-      <fo:block font-size="18pt" font-weight="bold">Hello, FOP!</fo:block>
-      <fo:block font-size="12pt" space-before="6pt">
-        Generated by fop-python — a pure-Rust XSL-FO processor.
-      </fo:block>
+      <fo:block font-size="18pt">Hello</fo:block>
     </fo:flow>
   </fo:page-sequence>
 </fo:root>"""
 
-converter = fop.FopConverter()
-pdf_bytes = converter.convert_to_pdf(fo_xml)
-
-with open("output.pdf", "wb") as f:
-    f.write(pdf_bytes)
-
-print(f"PDF generated: {len(pdf_bytes)} bytes")
-```
-
-### Converting XSL-FO to SVG
-
-```python
-import fop
-
-converter = fop.FopConverter()
-svg_string = converter.convert_to_svg(fo_xml)
-
-with open("output.svg", "w", encoding="utf-8") as f:
-    f.write(svg_string)
-```
-
-### Converting XSL-FO to plain text
-
-```python
-import fop
-
-converter = fop.FopConverter()
-text = converter.convert_to_text(fo_xml)
-print(text)
-```
-
-### File-to-file conversion
-
-The output format is automatically detected from the file extension:
-- `.pdf` — PDF output (default)
-- `.svg` — SVG output
-- `.txt` — Plain text output
-
-```python
-import fop
-
-converter = fop.FopConverter()
-
-# Convert to PDF
-converter.convert_file("document.fo", "document.pdf")
-
-# Convert to SVG
-converter.convert_file("document.fo", "document.svg")
-
-# Convert to plain text
-converter.convert_file("document.fo", "document.txt")
-```
-
-### Validating an XSL-FO document
-
-`validate()` checks that the document can be parsed. Parse errors are reported in the tuple, not raised as exceptions:
-
-```python
-import fop
-
-converter = fop.FopConverter()
-valid, node_count, error = converter.validate(fo_xml)
-
-if valid:
-    print(f"Document can be parsed ({node_count} nodes)")
+try:
+    pdf = fop.convert_to_pdf(fo)
+except fop.FopError as error:
+    print("not converted:", error.line, error)
 else:
-    print(f"Validation failed: {error}")
+    with open("output.pdf", "wb") as file:
+        file.write(pdf)
 ```
 
-### Module-level convenience functions
+| Function | Result |
+|---|---|
+| `convert_to_pdf(fo)` | `bytes` |
+| `convert_to_svg(fo)` | `str`; the pages of a longer document are below each other |
+| `version()` | `str` |
 
-For one-shot conversions without creating a `FopConverter` instance:
+These functions use the fonts of the system, and a document cannot load files.
+`FopConverter()` has the same methods, and:
+
+| Method | Result |
+|---|---|
+| `convert_to_text(fo)` | `str` |
+| `convert_file(input, output)` | writes a file; the extension `.svg` or `.txt` selects the format, and anything else is PDF |
+| `validate(fo)` | `(valid, nodes, error)`; tells whether the document can be read, not whether it follows the Recommendation |
+
+With `converter.verbose = True`, problems with the document are written to
+`sys.stderr`.
+
+### Engine: all formats and options
+
+`Engine` has options for fonts, pictures and limits, and its methods those of the output.
+It reads the fonts once, so use one engine for many documents; several threads can use it
+at once.
 
 ```python
-import fop
-
-# Convert directly
-pdf_bytes = fop.convert_to_pdf(fo_xml)
-svg_string = fop.convert_to_svg(fo_xml)
-
-# Get version
-print(fop.version())  # fop-python 0.1.3
+engine = fop.Engine(
+    fonts=["Boxes.ttf"],                # or bytes
+    allow=["pictures"],
+    limits={"strict": True, "max_pages": 100},
+    timeout=30,
+    on_event=lambda event: print(event.line, event.message),
+)
+pdf = engine.convert(fo, base_url="pictures")
+svg = engine.convert(fo, "svg").decode()
 ```
 
-### Error handling
+| Option of `Engine` | Meaning |
+|---|---|
+| `fonts=[...]` | paths of TrueType or OpenType files and collections, or their `bytes`. One that cannot be used raises `OptionError` |
+| `font_dirs=[...]` | directories with fonts, searched recursively |
+| `system_fonts=True` | whether to use the installed fonts. Those of the two options above come first. With `False`, PNG and JPEG need a font for all text, and raise a `FopError` with the code `"font-missing"` if there is none. If the configuration file has a section for fonts, that has to ask for them too, with `<auto-detect/>` |
+| `config=None` | a [configuration file](https://github.com/cool-japan/fop/blob/master/crates/fop-cli/USAGE.md) of Apache FOP. Options in Python are stronger |
+| `base_url=None` | what relative references in documents are relative to: a URI, a file or a directory |
+| `allow=[...]` | files, and directories below which documents and stylesheets may read files. Without it, they can use `data:` URIs only. External entities of an XML document need it too: a `DocumentError` with the code `"external-entity"` names one that may not be read. So do those of a text that a stylesheet gives to `parse-xml()` |
+| `resolver=None` | a function that gets a URI and a kind such as `"image"`, `"stylesheet"` or `"input-entity"` (a file that the XML document of a stylesheet brings in as an external entity or a DTD), and returns `bytes`, or `None` if it does not have the resource; then `allow` decides. For pictures in a database or on a server, which FOP itself never contacts |
+| `catalogs=[...]` | XML catalogs for stylesheets and XML documents. The entities to which they lead are read by the same rules as what the stylesheet names |
+| `hyphenation=None` | a dictionary of languages, such as `"de"`, and files with patterns. These files are read without `allow` |
+| `limits=None` | a dictionary, see below |
+| `timeout=None` | seconds for one conversion |
+| `on_event=None` | a function that gets an `Event` for each problem, see below |
+| `severities=None` | a dictionary of names of events, or their beginnings, and `"info"`, `"warning"`, `"error"` or `"fatal"` |
+| `abort_on="fatal"` | events of this severity or above stop the conversion |
+| `strict_validation=None` | whether to refuse documents with wrong nesting, unknown elements and properties, required properties that are missing, repeated ids, and references to page masters, regions and ids that do not exist |
 
-Conversion errors are raised as Python `RuntimeError` exceptions, file errors as `IOError`:
+| Method | Result |
+|---|---|
+| `convert(source, format="pdf", **options)` | `bytes`; SVG and text are in UTF-8. PNG and JPEG are possible for a document of one page |
+| `convert_pages(source, format="png", **options)` | a list with the `bytes` of each page, for `"svg"`, `"png"` and `"jpeg"` |
+| `write(source, output, format=None, **options)` | writes to a path, to an object with `write()`, or to a function that gets the number and the `bytes` of each page. Returns a `Result` |
+| `convert_file(input, output, format=None, **options)` | `write()` with two paths. References are relative to the input file, but `allow` is still necessary |
+| `check(source, **options)` | converts nothing and returns a list of events: what is ignored or wrong, also references to page masters, regions and ids that do not exist. A picture that does not exist is found only by a conversion |
+| `font_families()` | the names of all fonts, except the standard ones |
+
+The formats are `"pdf"`, `"ps"`, `"svg"`, `"png"`, `"jpeg"` and `"text"`. A source is a
+`str`, `bytes` or another buffer with the document itself, a `pathlib.Path`, or a file object; a `str`
+is never taken for a path, except by `convert_file`. A `Result` has `pages`, `bytes` (the
+size), `files` and `events`. SVG, PNG and JPEG have a file for each page: `out.png`,
+`out-page2.png` and so on. If the conversion fails, no file is written or changed.
 
 ```python
-import fop
+from pathlib import Path
 
-converter = fop.FopConverter()
+result = engine.write(
+    Path("invoice.xml"),
+    Path("invoice.pdf"),
+    stylesheet=Path("invoice.xsl"),
+    parameters={"currency": " EUR"},
+    title="Invoice",
+    owner_password="secret",
+    forbid=["modify", "copy"],
+)
+print(result.pages, "pages")
+pictures = engine.convert_pages(fo, "png", resolution=150)
+```
 
+| Option of a conversion | Meaning |
+|---|---|
+| `base_url=None` | like that of `Engine`, for this document |
+| `stylesheet=None` | an XSLT stylesheet, given like a source; the source is then any XML document |
+| `parameters=None` | a dictionary with parameters of the stylesheet; values are `str`, `int` or `float` |
+| `timeout=None` | like that of `Engine`, for this document |
+| `cancel=None` | a `CancelToken` |
+| `name=None` | the name of the document in messages |
+| `resolution=None` | dots per inch of PNG and JPEG, 96 by default |
+| `quality=None` | quality of JPEG from 1 to 100, 85 by default |
+| `pdf_version=None` | `"1.4"`, `"1.5"`, `"1.6"` or `"1.7"` |
+| `pdfa=None` | a profile, such as `"PDF/A-2b"` or `"2b"`: 1a, 1b, 2a, 2b, 2u, 3a, 3b, 3u |
+| `pdf_ua=None` | `True` for PDF/UA-1 |
+| `tagged=None` | `True` for tagged PDF |
+| `transparent_images=None` | for PDF/A-1: `"refuse"`, or `"flatten"` onto white |
+| `title=None` | title of the PDF. If the document has one in its own metadata, that wins, with an event; the same holds for the next three |
+| `author=None` | author |
+| `subject=None` | subject |
+| `keywords=None` | keywords |
+| `owner_password=None` | password that allows everything |
+| `user_password=None` | password that is necessary to open the file |
+| `encryption=None` | `"aes256"` (the default), `"aes128"` or `"rc4"` |
+| `forbid=None` | what a reader without the owner password may not do: `"print"`, `"print-high-quality"`, `"copy"`, `"modify"`, `"annotate"`, `"fill-forms"`, `"accessibility"`, `"assemble"` |
+| `compress=None` | `False` for PDF without compression |
+| `threads=None` | 2 writes the pages in a second thread while the layout goes on, and more are the same; 0 does so if there are several processors |
+
+A name that does not exist and a value of a wrong type raise `TypeError`. A value that is
+not possible, or an option for another format, raises `OptionError`. `None` is the same as
+no option.
+
+### Limits
+
+The limits are `max_input_bytes`, `max_nodes`, `max_depth` (200 at most), `max_pages`,
+`max_areas`, `max_image_pixels`, `max_resource_bytes`, `max_output_bytes` and
+`max_stylesheet_memory` (bytes for the strings and sequences of a stylesheet; the process can
+need about four times as much for a moment). `None` removes one. `"strict": True` starts from low limits, for documents of strangers. The
+values of both sets are in the
+[guide of the command](https://github.com/cool-japan/fop/blob/master/crates/fop-cli/USAGE.md).
+A limit that is exceeded raises `LimitError`, except `max_image_pixels` and
+`max_resource_bytes`: a picture beyond them is left out, with an event.
+
+### Events
+
+An `Event` has `id`, such as `"resources.not-found"`, `severity`, `message`, `params`,
+and `line` and `column`, which are `None` if the place is not known. They are in the
+document, or in the stylesheet or configuration file that `file` names. If `on_event` returns
+`False`, the conversion stops with `StoppedError`. An exception in one of your functions
+stops it too, and reaches you.
+
+Without `on_event`, events go to the logger `"fop"` of the module `logging`, which writes
+warnings and errors to `sys.stderr` unless the program says otherwise. The record has the
+object as `record.event`. It is not the module `warnings`, because that shows a message
+once for each line of the *program*, so that the problems of a second document would
+be lost.
+
+```python
+import logging
+
+logging.getLogger("fop").setLevel(logging.ERROR)
+```
+
+### Errors
+
+| Exception | Also a | When |
+|---|---|---|
+| `FopError` | `RuntimeError` | the base of all others; a document that cannot be laid out |
+| `DocumentError` | | the document is not well-formed or not XSL-FO |
+| `StylesheetError` | | the stylesheet has an error, or has ended the transformation |
+| `ConformanceError` | | the document cannot conform to PDF/A or PDF/UA |
+| `StoppedError` | | an event has stopped the conversion, also one of `strict_validation` |
+| `LimitError` | `StoppedError` | a limit is exceeded |
+| `TimeoutExceeded` | `StoppedError`, `TimeoutError` | the time is over |
+| `CancelledError` | `StoppedError` | somebody has called `CancelToken.cancel()` |
+| `OptionError` | `ValueError` | an option or the configuration file has a wrong value |
+| `FileError` | `OSError` | a file cannot be read or written |
+
+All have `kind`, `file`, `line`, `column` and `code`, which are `None` if there is nothing
+to say. `code` is the name of an XSLT error, such as `"XTSE0010"`, the `id` of the event
+that has stopped the conversion, or the name of the limit.
+
+### Threads and cancelling
+
+Python does not wait for a conversion: other threads run in the meantime. `on_event`,
+`resolver` and streams are called in the thread that has started the conversion. Ctrl+C
+ends it with `KeyboardInterrupt`, and any thread can end it with a token:
+
+```python
+import threading
+
+token = fop.CancelToken()
+timer = threading.Timer(60, token.cancel)
+timer.start()
 try:
-    pdf_bytes = converter.convert_to_pdf("<fo:root><unclosed></fo:root>")
-except RuntimeError as e:
-    print(f"Conversion failed: {e}")
-
-try:
-    converter.convert_file("missing.fo", "out.pdf")
-except IOError as e:
-    print(f"File error: {e}")
+    pdf = engine.convert(fo, cancel=token)
+except fop.CancelledError:
+    print("cancelled")
+finally:
+    timer.cancel()
 ```
-
----
-
-## Building from Source
-
-### Prerequisites
-
-- Rust toolchain (1.89+) — install via [rustup](https://rustup.rs/)
-- Python 3.8+ with a virtual environment
-- [maturin](https://www.maturin.rs/) 1.9.4 or later (`pip install maturin`)
-
-### Development build (editable install)
-
-```bash
-git clone https://github.com/cool-japan/fop.git
-cd fop/crates/fop-python
-
-# Activate your virtual environment first, then:
-maturin develop
-```
-
-This builds the native extension and installs it directly into the active Python environment, making `import fop` available immediately.
-
-### Release wheel
-
-```bash
-# Build a release wheel for the current platform
-maturin build --release
-
-# The wheel is placed in target/wheels/ of the repository
-pip install ../../target/wheels/fop2-*.whl
-```
-
-### Cargo build (library only, no Python install)
-
-```bash
-# Build as a cdylib (shared library) from the workspace root
-cargo build --release -p fop-python
-
-# Or from the crate directory
-cargo build --release
-```
-
----
-
-## Rust Usage
-
-The crate `fop-python` is not on crates.io. In Rust, use the underlying crates directly (`cargo add fop-core fop-layout fop-render`):
-
-```rust
-use fop_core::FoTreeBuilder;
-use fop_layout::LayoutEngine;
-use fop_render::PdfRenderer;
-use std::io::Cursor;
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let fo_xml = "<fo:root>...</fo:root>";
-    let fo_tree = FoTreeBuilder::new().parse(Cursor::new(fo_xml))?;
-    let area_tree = LayoutEngine::new().layout(&fo_tree)?;
-    let pdf_doc = PdfRenderer::new().render_with_fo(&area_tree, &fo_tree)?;
-    std::fs::write("output.pdf", pdf_doc.to_bytes()?)?;
-    Ok(())
-}
-```
-
----
-
-## Feature Flags
-
-| Feature | Default | Description |
-|---------|---------|-------------|
-| `extension-module` | No | Enables PyO3's `extension-module` feature, required when building a Python native extension (`.so`/`.pyd`). `pyproject.toml` enables it for maturin. |
-
----
-
-## Architecture
-
-`fop-python` is a thin PyO3 binding layer over the FOP Rust workspace crates:
-
-```
-fop-python  (PyO3 bindings)
-    |
-    +-- fop-render  (PdfRenderer, SvgRenderer, TextRenderer)
-    |       |
-    |       +-- fop-layout  (LayoutEngine, area tree)
-    |               |
-    |               +-- fop-core   (FoTreeBuilder, XML parsing)
-    |                       |
-    |                       +-- fop-types  (Length, Color, FopError, ...)
-```
-
-Error propagation: `FopError` (Rust) is mapped to `RuntimeError` (Python) via `fop_error_to_py`. File I/O errors are mapped to `IOError`.
-
----
-
-## Supported XSL-FO Elements
-
-The [root README](https://github.com/cool-japan/fop#supported-xsl-fo-elements) lists the elements that take part in the output.
-
----
-
-## Performance
-
-The conversion runs in native code, without Java. The [root README](https://github.com/cool-japan/fop#performance) compares time and memory with Apache FOP 2.12.
-
----
-
-## Repository
-
-- Source: [https://github.com/cool-japan/fop](https://github.com/cool-japan/fop)
-- Issues: [https://github.com/cool-japan/fop/issues](https://github.com/cool-japan/fop/issues)
-
----
 
 ## License
 
+Apache License, Version 2.0; see [LICENSE](https://github.com/cool-japan/fop/blob/master/LICENSE) and [NOTICE](https://github.com/cool-japan/fop/blob/master/crates/fop-python/NOTICE).
+
 Copyright 2024-2026 COOLJAPAN OU (Team KitaSan)
-
-Licensed under the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0).
-
-Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.

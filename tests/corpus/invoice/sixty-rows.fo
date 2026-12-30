@@ -1,0 +1,421 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- An invoice with sixty rows, a different first page, address windows and "page x of y". -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Helvetica, Arial, sans-serif" font-size="10pt" line-height="12pt">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="first" page-height="297mm" page-width="210mm" margin="36pt 48pt">
+      <fo:region-body margin-top="220pt" margin-bottom="60pt"/>
+      <fo:region-before region-name="first-before" extent="200pt"/>
+      <fo:region-after region-name="footer" extent="40pt"/>
+    </fo:simple-page-master>
+    <fo:simple-page-master master-name="rest" page-height="297mm" page-width="210mm" margin="36pt 48pt">
+      <fo:region-body margin-top="60pt" margin-bottom="60pt"/>
+      <fo:region-before region-name="rest-before" extent="40pt"/>
+      <fo:region-after region-name="footer" extent="40pt"/>
+    </fo:simple-page-master>
+    <fo:page-sequence-master master-name="invoice">
+      <fo:single-page-master-reference master-reference="first"/>
+      <fo:repeatable-page-master-reference master-reference="rest"/>
+    </fo:page-sequence-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="invoice" initial-page-number="1" language="de" country="DE">
+    <fo:static-content flow-name="first-before">
+      <fo:block-container absolute-position="absolute" left="0pt" top="80pt" width="240pt" height="100pt">
+        <fo:block font-size="7pt">Sender Ltd, 1 Road, City</fo:block>
+        <fo:block>Customer &amp; Sons</fo:block>
+        <fo:block>Street 9</fo:block>
+      </fo:block-container>
+      <fo:block-container absolute-position="absolute" left="300pt" top="80pt" width="180pt" height="100pt">
+        <fo:block>Invoice no. 4711</fo:block>
+      </fo:block-container>
+    </fo:static-content>
+    <fo:static-content flow-name="rest-before">
+      <fo:block>Invoice 4711 continued</fo:block>
+    </fo:static-content>
+    <fo:static-content flow-name="footer">
+      <fo:block text-align="center" font-size="8pt">Page <fo:page-number/> of <fo:page-number-citation ref-id="last"/></fo:block>
+    </fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block font-size="16pt" line-height="20pt" font-weight="bold" space-after="14pt">Rechnung</fo:block>
+      <fo:table table-layout="fixed" width="100%" border-collapse="collapse">
+        <fo:table-column column-width="60pt"/>
+        <fo:table-column column-width="proportional-column-width(1)"/>
+        <fo:table-column column-width="60pt"/>
+        <fo:table-column column-width="90pt"/>
+        <fo:table-header>
+          <fo:table-row background-color="#eee" font-weight="bold">
+            <fo:table-cell padding="5pt"><fo:block>Item</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block>Description</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>Qty</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>Amount</fo:block></fo:table-cell>
+          </fo:table-row>
+        </fo:table-header>
+        <fo:table-body>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A001</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 1</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>1</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>2.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A002</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 2</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>2</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>5.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A003</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 3</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>3</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>7.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A004</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 4</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>4</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>10.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A005</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 5</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>5</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>12.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A006</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 6</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>6</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>15.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A007</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 7</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>7</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>17.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A008</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 8</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>8</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>20.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A009</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 9</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>9</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>22.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A010</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 10</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>10</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>25.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A011</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 11</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>11</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>27.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A012</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 12</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>12</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>30.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A013</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 13</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>13</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>32.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A014</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 14</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>14</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>35.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A015</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 15</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>15</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>37.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A016</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 16</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>16</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>40.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A017</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 17</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>17</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>42.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A018</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 18</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>18</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>45.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A019</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 19</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>19</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>47.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A020</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 20</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>20</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>50.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A021</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 21</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>21</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>52.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A022</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 22</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>22</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>55.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A023</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 23</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>23</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>57.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A024</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 24</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>24</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>60.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A025</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 25</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>25</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>62.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A026</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 26</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>26</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>65.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A027</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 27</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>27</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>67.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A028</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 28</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>28</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>70.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A029</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 29</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>29</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>72.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A030</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 30</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>30</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>75.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A031</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 31</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>31</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>77.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A032</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 32</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>32</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>80.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A033</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 33</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>33</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>82.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A034</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 34</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>34</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>85.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A035</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 35</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>35</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>87.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A036</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 36</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>36</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>90.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A037</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 37</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>37</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>92.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A038</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 38</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>38</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>95.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A039</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 39</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>39</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>97.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A040</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 40</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>40</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>100.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A041</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 41</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>41</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>102.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A042</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 42</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>42</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>105.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A043</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 43</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>43</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>107.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A044</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 44</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>44</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>110.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A045</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 45</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>45</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>112.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A046</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 46</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>46</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>115.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A047</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 47</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>47</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>117.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A048</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 48</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>48</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>120.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A049</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 49</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>49</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>122.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A050</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 50</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>50</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>125.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A051</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 51</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>51</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>127.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A052</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 52</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>52</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>130.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A053</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 53</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>53</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>132.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A054</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 54</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>54</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>135.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A055</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 55</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>55</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>137.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A056</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 56</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>56</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>140.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A057</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 57</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>57</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>142.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A058</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 58</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>58</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>145.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A059</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 59</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>59</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>147.50&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row keep-together.within-page="always">
+            <fo:table-cell padding="5pt"><fo:block>A060</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt"><fo:block font-weight="bold">Widget no. 60</fo:block><fo:block font-size="8pt" line-height="10pt" color="#666">packed in a box</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>60</fo:block></fo:table-cell>
+            <fo:table-cell padding="5pt" text-align="right"><fo:block>150.00&#160;&#8364;</fo:block></fo:table-cell>
+          </fo:table-row>
+        </fo:table-body>
+      </fo:table>
+      <fo:block-container keep-together.within-page="always" space-before="12pt">
+        <fo:block text-align="right" font-weight="bold">Total 4575.00&#160;&#8364;</fo:block>
+        <fo:block id="last">Payable within 30 days</fo:block>
+      </fo:block-container>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

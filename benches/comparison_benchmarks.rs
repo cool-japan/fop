@@ -3,10 +3,12 @@
 //! These benchmarks measure key operations and can be used to compare
 //! against Java FOP or track performance regressions.
 
+mod pages;
+
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
 use fop_core::FoTreeBuilder;
-use fop_layout::LayoutEngine;
 use fop_render::PdfRenderer;
+use pages::laid_out;
 use std::hint::black_box;
 use std::io::Cursor;
 
@@ -51,10 +53,7 @@ fn bench_layout(c: &mut Criterion) {
             size,
             |b, _| {
                 b.iter(|| {
-                    let engine = LayoutEngine::new();
-                    let _ = engine
-                        .layout(black_box(&fo_tree))
-                        .expect("bench/example: should succeed");
+                    laid_out(black_box(&fo_tree));
                 });
             },
         );
@@ -63,7 +62,7 @@ fn bench_layout(c: &mut Criterion) {
     group.finish();
 }
 
-/// Benchmark PDF rendering
+/// Benchmark layout and PDF output
 fn bench_rendering(c: &mut Criterion) {
     let mut group = c.benchmark_group("rendering");
 
@@ -73,11 +72,6 @@ fn bench_rendering(c: &mut Criterion) {
         let fo_tree = builder
             .parse(Cursor::new(fo_doc.as_bytes()))
             .expect("bench/example: should succeed");
-        let engine = LayoutEngine::new();
-        let area_tree = engine
-            .layout(&fo_tree)
-            .expect("bench/example: should succeed");
-
         group.bench_with_input(
             BenchmarkId::from_parameter(format!("{}_blocks", size)),
             size,
@@ -85,7 +79,7 @@ fn bench_rendering(c: &mut Criterion) {
                 b.iter(|| {
                     let renderer = PdfRenderer::new();
                     let _ = renderer
-                        .render(black_box(&area_tree))
+                        .convert(black_box(&fo_tree))
                         .expect("bench/example: should succeed");
                 });
             },
@@ -113,20 +107,11 @@ fn bench_end_to_end(c: &mut Criterion) {
                         .parse(Cursor::new(fo_doc.as_bytes()))
                         .expect("bench/example: should succeed");
 
-                    // Layout
-                    let engine = LayoutEngine::new();
-                    let area_tree = engine
-                        .layout(&fo_tree)
-                        .expect("bench/example: should succeed");
-
                     // Render
                     let renderer = PdfRenderer::new();
-                    let pdf = renderer
-                        .render(&area_tree)
+                    renderer
+                        .convert(&fo_tree)
                         .expect("bench/example: should succeed");
-
-                    // Serialize
-                    let _ = pdf.to_bytes().expect("bench/example: should succeed");
                 });
             },
         );
@@ -195,10 +180,7 @@ fn bench_table_layout(c: &mut Criterion) {
                     let fo_tree = builder
                         .parse(Cursor::new(doc.as_bytes()))
                         .expect("bench/example: should succeed");
-                    let engine = LayoutEngine::new();
-                    let _ = engine
-                        .layout(&fo_tree)
-                        .expect("bench/example: should succeed");
+                    laid_out(&fo_tree);
                 });
             },
         );

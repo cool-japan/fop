@@ -1,0 +1,44 @@
+summary = "Row height follows the content (XSL-FO 1.1, 6.7.9). User-reported defect: table rows."
+
+[[check]]
+kind = "offset"
+from = "R1"
+to = "R2"
+dx = 0
+dy = 36
+derivation = "The second cell holds three 12pt lines."
+
+[[check]]
+kind = "offset"
+from = "R2"
+to = "R3"
+dx = 0
+dy = 12
+derivation = "A row of one line is 12pt high; there is no border, padding or minimum height."
+
+[[check]]
+kind = "offset"
+from = "B1"
+to = "B2"
+dx = 0
+dy = 12
+derivation = "Blocks in a cell follow each other."
+
+[[check]]
+kind = "offset"
+from = "B2"
+to = "B3"
+dx = 0
+dy = 12
+derivation = "Blocks in a cell follow each other."
+
+[[check]]
+kind = "same-line"
+expect = "R1 B1"
+derivation = "Cells of a row start at the same height; the later blocks of a cell follow below."
+
+[[check]]
+kind = "anchor"
+word = "B1"
+left = 120
+derivation = "Second column: 20 + 100."

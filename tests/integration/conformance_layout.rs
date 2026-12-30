@@ -285,12 +285,11 @@ fn conformance_svg_output() {
     let fo_tree = fop_core::FoTreeBuilder::new()
         .parse(Cursor::new(fo_xml))
         .expect("parse should succeed");
-    let engine = fop_layout::LayoutEngine::new();
-    let area_tree = engine.layout(&fo_tree).expect("layout should succeed");
     let renderer = fop_render::SvgRenderer::new();
     let svg = renderer
-        .render_to_svg(&area_tree)
-        .expect("SVG render should succeed");
+        .convert(&fo_tree)
+        .expect("SVG render should succeed")
+        .to_string();
     assert!(!svg.is_empty(), "SVG output should not be empty");
     assert!(
         svg.contains("<svg") || svg.contains("<?xml"),
@@ -324,12 +323,9 @@ fn conformance_postscript_output() {
     let fo_tree = fop_core::FoTreeBuilder::new()
         .parse(Cursor::new(fo_xml))
         .expect("parse should succeed");
-    let engine = fop_layout::LayoutEngine::new();
-    let area_tree = engine.layout(&fo_tree).expect("layout should succeed");
-
     let renderer = fop_render::PsRenderer::new();
     let ps_output = renderer
-        .render_to_ps(&area_tree)
+        .convert(&fo_tree)
         .expect("PS render should succeed");
     assert!(!ps_output.is_empty(), "PS output should not be empty");
     assert!(
@@ -365,12 +361,9 @@ fn conformance_text_output() {
     let fo_tree = fop_core::FoTreeBuilder::new()
         .parse(Cursor::new(fo_xml))
         .expect("parse should succeed");
-    let engine = fop_layout::LayoutEngine::new();
-    let area_tree = engine.layout(&fo_tree).expect("layout should succeed");
-
     let renderer = fop_render::TextRenderer::new();
     let text = renderer
-        .render_to_text(&area_tree)
+        .convert(&fo_tree)
         .expect("Text render should succeed");
     assert!(!text.is_empty(), "Text output should not be empty");
     assert!(

@@ -1,65 +1,90 @@
-# cargo-deny configuration for the FOP workspace.
-#
-#   cargo deny check bans      # run before every release
-#
-# The crates listed under [bans] have a COOLJAPAN replacement and must not come
-# back as dependencies of this workspace.
+# Dependency policy, checked with `cargo deny --workspace check` (written for
+# cargo-deny 0.22; without `--workspace` it looks at the root package only). No
+# workflow runs it; run it before a release.
 
 [graph]
 all-features = true
 
 [advisories]
-yanked = "warn"
-ignore = []
+yanked = "deny"
+unmaintained = "all"
+ignore = [
+    # 2026-12-28: no known vulnerability and no successor version. It comes with
+    # oxifont-webfont, for WOFF fonts only (feature `woff` of fop-fonts, off by
+    # default). FOP itself reads fonts with read-fonts.
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained" },
+]
 
 [licenses]
+# Everything the published crates, the wheel and the npm package may contain
 allow = [
     "Apache-2.0",
-    "MIT",
+    "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
     "BSD-3-Clause",
-    "Zlib",
+    "MIT",
     "Unicode-3.0",
-    # jpeg-encoder is derived from the library of the Independent JPEG Group.
-    "IJG",
+    "Zlib",
 ]
-confidence-threshold = 0.8
 
 [bans]
-multiple-versions = "allow"
+multiple-versions = "warn"
 wildcards = "deny"
-allow-wildcard-paths = true
 deny = [
-    # Reached only through tiny-skia (png) and usvg, which have no other choice
-    # of a deflate crate; pure Rust in this configuration. Our own code uses
-    # oxiarc-deflate and oxiarc-png.
-    { crate = "flate2", wrappers = ["png", "usvg"], use-instead = "oxiarc-deflate" },
-    { crate = "miniz_oxide", wrappers = ["png", "flate2"], use-instead = "oxiarc-deflate" },
-    { crate = "png", wrappers = ["tiny-skia"], use-instead = "oxiarc-png" },
-
-    { crate = "quick-xml", use-instead = "oxixml-quickxml-compat" },
-    { crate = "openblas-src", use-instead = "oxiblas" },
-    { crate = "bincode", use-instead = "oxicode" },
-    { crate = "rustfft", use-instead = "oxifft" },
-    { crate = "z3", use-instead = "oxiz" },
-    { crate = "z3-sys", use-instead = "oxiz" },
-    { crate = "rusqlite", use-instead = "oxisql-sqlite-compat" },
-    { crate = "libsqlite3-sys", use-instead = "oxisql-sqlite-compat" },
-    { crate = "zip", use-instead = "oxiarc-archive" },
-    { crate = "tar", use-instead = "oxiarc-archive" },
-    { crate = "zstd", use-instead = "oxiarc-zstd" },
-    { crate = "zstd-sys", use-instead = "oxiarc-zstd" },
+    # Compression goes through oxiarc-*
+    { crate = "brotli", use-instead = "oxiarc-brotli" },
     { crate = "bzip2", use-instead = "oxiarc-bzip2" },
     { crate = "bzip2-sys", use-instead = "oxiarc-bzip2" },
+    { crate = "cloudflare-zlib-sys", use-instead = "oxiarc-deflate" },
+    { crate = "flate2", use-instead = "oxiarc-deflate" },
+    { crate = "libz-ng-sys", use-instead = "oxiarc-deflate" },
+    { crate = "libz-sys", use-instead = "oxiarc-deflate" },
     { crate = "lz4", use-instead = "oxiarc-lz4" },
     { crate = "lz4-sys", use-instead = "oxiarc-lz4" },
     { crate = "lz4_flex", use-instead = "oxiarc-lz4" },
+    { crate = "lzma-sys", use-instead = "oxiarc-lzma" },
+    { crate = "miniz_oxide", use-instead = "oxiarc-deflate" },
     { crate = "snap", use-instead = "oxiarc-snappy" },
-    { crate = "brotli", use-instead = "oxiarc-brotli" },
-    { crate = "libz-sys", use-instead = "oxiarc-deflate" },
+    { crate = "tar", use-instead = "oxiarc-archive" },
+    { crate = "xz2", use-instead = "oxiarc-lzma" },
+    { crate = "zip", use-instead = "oxiarc-archive" },
+    { crate = "zstd", use-instead = "oxiarc-zstd" },
+    { crate = "zstd-sys", use-instead = "oxiarc-zstd" },
+
+    # Pictures and fonts. usvg is not here any more: without its default features it
+    # brings none of the crates in this list, and it reads SVG for the painters of FOP.
+    # resvg stays out, because it turns every image into pixels.
+    { crate = "image", use-instead = "oxiarc-image" },
+    { crate = "jpeg-decoder", use-instead = "oxiarc-jpeg" },
+    { crate = "jpeg-encoder", use-instead = "oxiarc-jpeg" },
+    { crate = "png", use-instead = "oxiarc-png" },
+    { crate = "resvg" },
+    { crate = "ttf-parser", use-instead = "read-fonts", wrappers = ["oxifont-parser"] },
+
+    # Other crates with a replacement in Rust
+    { crate = "bincode", use-instead = "oxicode" },
+    { crate = "blas-src", use-instead = "oxiblas" },
+    { crate = "libsqlite3-sys", use-instead = "oxisql-sqlite-compat" },
+    { crate = "openblas-src", use-instead = "oxiblas" },
+    { crate = "openblas-sys", use-instead = "oxiblas" },
+    { crate = "quick-xml", use-instead = "oxixml-quickxml-compat" },
+    { crate = "rusqlite", use-instead = "oxisql-sqlite-compat" },
+    { crate = "rustfft", use-instead = "oxifft" },
+    { crate = "z3", use-instead = "oxiz" },
+    { crate = "z3-sys", use-instead = "oxiz" },
+
+    # C and C++ libraries that similar programs use
+    { crate = "cairo-sys-rs" },
+    { crate = "fontconfig-sys" },
+    { crate = "freetype-sys" },
+    { crate = "harfbuzz-sys" },
+    { crate = "libxml" },
+    { crate = "libxslt" },
+    { crate = "mozjpeg-sys" },
     { crate = "openssl-sys" },
-    { crate = "ring" },
-    { crate = "aws-lc-sys" },
+    { crate = "pdfium-render" },
+    { crate = "poppler-sys-rs" },
+    { crate = "skia-bindings" },
 ]
 
 [sources]

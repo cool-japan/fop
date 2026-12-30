@@ -1,0 +1,94 @@
+summary = "Inheritance through page-sequence, flow, block and inline (XSL-FO 1.1, 5.1.4)."
+
+[[check]]
+kind = "style"
+word = "OUTER"
+font = "Helvetica-Bold"
+size = 14
+colour = "#336699"
+derivation = "Size from the page-sequence, colour from the flow, weight from the block itself."
+
+[[check]]
+kind = "style"
+word = "NESTED"
+font = "Helvetica-Bold"
+size = 14
+colour = "#336699"
+derivation = "Everything is inherited."
+
+[[check]]
+kind = "style"
+word = "HALF"
+font = "Helvetica-Bold"
+size = 7
+colour = "#336699"
+derivation = "A percentage font-size refers to the parent font size: 50% of 14pt."
+
+[[check]]
+kind = "style"
+word = "PLAIN"
+font = "Helvetica"
+size = 14
+colour = "#336699"
+derivation = "The weight is reset, the rest is inherited."
+
+[[check]]
+kind = "style"
+word = "SLANTED"
+font = "Helvetica-Oblique"
+size = 14
+colour = "#336699"
+derivation = "The inline inherits the normal weight of its parent block and sets the style."
+
+[[check]]
+kind = "style"
+word = "AFTER"
+font = "Helvetica"
+size = 14
+colour = "#336699"
+derivation = "The bold outer block does not affect its sibling."
+
+[[check]]
+kind = "anchor"
+word = "OUTER"
+left = 50
+derivation = """
+start-indent is inherited and measured from the reference area, not from the parent
+block: 20 + 30 for every level."""
+
+[[check]]
+kind = "anchor"
+word = "NESTED"
+left = 50
+derivation = """
+start-indent is inherited and measured from the reference area, not from the parent
+block: 20 + 30 for every level."""
+
+[[check]]
+kind = "anchor"
+word = "HALF"
+left = 50
+derivation = """
+start-indent is inherited and measured from the reference area, not from the parent
+block: 20 + 30 for every level."""
+
+[[check]]
+kind = "anchor"
+word = "PLAIN"
+left = 50
+derivation = """
+start-indent is inherited and measured from the reference area, not from the parent
+block: 20 + 30 for every level."""
+
+[[check]]
+kind = "anchor"
+word = "AFTER"
+left = 20
+derivation = "The indent ends with the outer block."
+
+[[check]]
+kind = "offset"
+from = "OUTER"
+to = "AFTER"
+dy = 80
+derivation = "Every line is 20pt high, also the one with 7pt text; OUTER to AFTER is four lines."

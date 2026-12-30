@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Numbers, bullets, a list in a list, and the distances between labels and bodies. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="240pt" page-height="260pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body" font-family="Courier" font-size="10pt" line-height="12pt">
+      <fo:list-block provisional-distance-between-starts="30pt" provisional-label-separation="6pt">
+        <fo:list-item>
+          <fo:list-item-label end-indent="label-end()"><fo:block text-align="end">1.</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>Alpha</fo:block></fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item>
+          <fo:list-item-label end-indent="label-end()"><fo:block text-align="end">2.</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>Bravo</fo:block>
+      <fo:list-block provisional-distance-between-starts="18pt" provisional-label-separation="4pt">
+        <fo:list-item>
+          <fo:list-item-label end-indent="label-end()"><fo:block>•</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>Charlie</fo:block></fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item>
+          <fo:list-item-label end-indent="label-end()"><fo:block>•</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>Delta</fo:block></fo:list-item-body>
+        </fo:list-item>
+      </fo:list-block>
+          </fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item>
+          <fo:list-item-label end-indent="label-end()"><fo:block text-align="end">10.</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>Echo</fo:block></fo:list-item-body>
+        </fo:list-item>
+      </fo:list-block>
+      <fo:block space-before="12pt">Foxtrot</fo:block>
+      <fo:list-block provisional-distance-between-starts="25%" provisional-label-separation="5%">
+        <fo:list-item>
+          <fo:list-item-label end-indent="label-end()"><fo:block text-align="end">Golf</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>Hotel</fo:block></fo:list-item-body>
+        </fo:list-item>
+      </fo:list-block>
+      <fo:list-block relative-align="baseline">
+        <fo:list-item>
+          <fo:list-item-label end-indent="label-end()"><fo:block>c.</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block font-size="20pt" line-height="24pt">Juliet</fo:block></fo:list-item-body>
+        </fo:list-item>
+      </fo:list-block>
+      <fo:block>Kilo</fo:block>
+      <fo:list-block space-before="8pt" background-color="#ffcc00">
+        <fo:list-item space-after="4pt">
+          <fo:list-item-label end-indent="label-end()"><fo:block>d.</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>Lima</fo:block></fo:list-item-body>
+        </fo:list-item>
+        <fo:list-item>
+          <fo:list-item-label end-indent="label-end()"><fo:block>e.</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>Mike</fo:block></fo:list-item-body>
+        </fo:list-item>
+      </fo:list-block>
+      <fo:block>November</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

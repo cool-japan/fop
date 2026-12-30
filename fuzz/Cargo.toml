@@ -3,22 +3,81 @@ name = "fop-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2021"
+description = "Fuzz targets for the FOP crates"
+license = "Apache-2.0"
 
 [package.metadata]
 cargo-fuzz = true
 
-[dependencies]
+# This package is a workspace of its own: cargo-fuzz builds it with sanitizers
+# and its own target directory.
+[workspace]
+
+[workspace.dependencies]
 libfuzzer-sys = "0.4"
+fop-types = { path = "../crates/fop-types" }
+fop-context = { path = "../crates/fop-context" }
+fop-resources = { path = "../crates/fop-resources", default-features = false }
+fop-fonts = { path = "../crates/fop-fonts", default-features = false }
 fop-core = { path = "../crates/fop-core" }
+fop-layout = { path = "../crates/fop-layout" }
+fop-render = { path = "../crates/fop-render" }
+fop-pdf-renderer = { path = "../crates/fop-pdf-renderer" }
+
+[dependencies]
+libfuzzer-sys = { workspace = true }
+fop-types = { workspace = true }
+fop-context = { workspace = true }
+fop-resources = { workspace = true }
+fop-fonts = { workspace = true, features = ["segment-icu"] }
+fop-core = { workspace = true }
+fop-layout = { workspace = true }
+fop-render = { workspace = true }
+fop-pdf-renderer = { workspace = true }
+
+[lib]
+path = "src/lib.rs"
+test = false
+doctest = false
 
 [[bin]]
 name = "fuzz_xml_parser"
 path = "fuzz_targets/fuzz_xml_parser.rs"
 test = false
 doc = false
+bench = false
 
 [[bin]]
 name = "fuzz_property_parser"
 path = "fuzz_targets/fuzz_property_parser.rs"
 test = false
 doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_layout"
+path = "fuzz_targets/fuzz_layout.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_flow"
+path = "fuzz_targets/fuzz_flow.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_pdf_document"
+path = "fuzz_targets/fuzz_pdf_document.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_pdf_streams"
+path = "fuzz_targets/fuzz_pdf_streams.rs"
+test = false
+doc = false
+bench = false

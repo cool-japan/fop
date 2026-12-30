@@ -1,20 +1,24 @@
-//! Comprehensive Performance Benchmarking Suite for Apache FOP Rust
+//! Performance benchmarks of all major subsystems of COOLJAPAN FOP
 //!
 //! This suite provides detailed performance metrics across all major subsystems:
 //!
 //! 1. **Parsing Speed** - Document parsing across sizes (small/medium/large)
 //! 2. **Layout Engine** - Block layout, inline layout, table layout, list layout, page breaking
-//! 3. **PDF Rendering** - Text rendering, graphics, images, complete pipeline
+//! 3. **PDF Rendering** - Layout and output of text, graphics, images, complete pipeline
 //! 4. **SVG Rendering** - SVG output generation and serialization
 //! 5. **Encryption Overhead** - PDF encryption impact on performance
 //! 6. **Memory Usage** - Memory consumption patterns and allocation benchmarks
+//! 7. **Flow** - The layout engine for blocks, paragraphs, lists and tables of two sizes
 //!
 //! All benchmarks are reproducible and use the Criterion framework for statistical analysis.
 
+mod flow;
+mod pages;
+
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
 use fop_core::FoTreeBuilder;
-use fop_layout::LayoutEngine;
 use fop_render::{PdfPermissions, PdfRenderer, PdfSecurity, SvgRenderer};
+use pages::laid_out;
 use std::hint::black_box;
 use std::io::Cursor;
 
@@ -404,12 +408,7 @@ fn bench_layout_simple_blocks(c: &mut Criterion) {
         .expect("bench/example: should succeed");
 
     c.bench_function("layout/simple_blocks_100", |b| {
-        b.iter(|| {
-            let engine = LayoutEngine::new();
-            engine
-                .layout(black_box(&arena))
-                .expect("bench/example: should succeed")
-        });
+        b.iter(|| laid_out(black_box(&arena)));
     });
 }
 
@@ -422,12 +421,7 @@ fn bench_layout_complex_blocks(c: &mut Criterion) {
         .expect("bench/example: should succeed");
 
     c.bench_function("layout/complex_styled_blocks_100", |b| {
-        b.iter(|| {
-            let engine = LayoutEngine::new();
-            engine
-                .layout(black_box(&arena))
-                .expect("bench/example: should succeed")
-        });
+        b.iter(|| laid_out(black_box(&arena)));
     });
 }
 
@@ -440,12 +434,7 @@ fn bench_layout_inline_with_breaking(c: &mut Criterion) {
         .expect("bench/example: should succeed");
 
     c.bench_function("layout/inline_text_with_breaking", |b| {
-        b.iter(|| {
-            let engine = LayoutEngine::new();
-            engine
-                .layout(black_box(&arena))
-                .expect("bench/example: should succeed")
-        });
+        b.iter(|| laid_out(black_box(&arena)));
     });
 }
 
@@ -464,12 +453,7 @@ fn bench_layout_tables(c: &mut Criterion) {
             BenchmarkId::from_parameter(format!("{}x{}_cells", rows, cols)),
             &arena,
             |b, arena| {
-                b.iter(|| {
-                    let engine = LayoutEngine::new();
-                    engine
-                        .layout(black_box(arena))
-                        .expect("bench/example: should succeed")
-                });
+                b.iter(|| laid_out(black_box(arena)));
             },
         );
     }
@@ -492,12 +476,7 @@ fn bench_layout_nested_lists(c: &mut Criterion) {
             BenchmarkId::from_parameter(format!("depth{}_items{}", depth, items)),
             &arena,
             |b, arena| {
-                b.iter(|| {
-                    let engine = LayoutEngine::new();
-                    engine
-                        .layout(black_box(arena))
-                        .expect("bench/example: should succeed")
-                });
+                b.iter(|| laid_out(black_box(arena)));
             },
         );
     }
@@ -520,12 +499,7 @@ fn bench_layout_page_breaking(c: &mut Criterion) {
             BenchmarkId::from_parameter(format!("{}_pages", num_pages)),
             &arena,
             |b, arena| {
-                b.iter(|| {
-                    let engine = LayoutEngine::new();
-                    engine
-                        .layout(black_box(arena))
-                        .expect("bench/example: should succeed")
-                });
+                b.iter(|| laid_out(black_box(arena)));
             },
         );
     }
@@ -544,16 +518,11 @@ fn bench_pdf_render_text_only(c: &mut Criterion) {
     let arena = builder
         .parse(cursor)
         .expect("bench/example: should succeed");
-    let engine = LayoutEngine::new();
-    let area_tree = engine
-        .layout(&arena)
-        .expect("bench/example: should succeed");
-
     c.bench_function("pdf_rendering/text_only_100_blocks", |b| {
         b.iter(|| {
             let renderer = PdfRenderer::new();
             renderer
-                .render(black_box(&area_tree))
+                .convert(black_box(&arena))
                 .expect("bench/example: should succeed")
         });
     });
@@ -566,16 +535,11 @@ fn bench_pdf_render_styled_graphics(c: &mut Criterion) {
     let arena = builder
         .parse(cursor)
         .expect("bench/example: should succeed");
-    let engine = LayoutEngine::new();
-    let area_tree = engine
-        .layout(&arena)
-        .expect("bench/example: should succeed");
-
     c.bench_function("pdf_rendering/styled_with_graphics", |b| {
         b.iter(|| {
             let renderer = PdfRenderer::new();
             renderer
-                .render(black_box(&area_tree))
+                .convert(black_box(&arena))
                 .expect("bench/example: should succeed")
         });
     });
@@ -588,16 +552,11 @@ fn bench_pdf_render_tables(c: &mut Criterion) {
     let arena = builder
         .parse(cursor)
         .expect("bench/example: should succeed");
-    let engine = LayoutEngine::new();
-    let area_tree = engine
-        .layout(&arena)
-        .expect("bench/example: should succeed");
-
     c.bench_function("pdf_rendering/table_20x5", |b| {
         b.iter(|| {
             let renderer = PdfRenderer::new();
             renderer
-                .render(black_box(&area_tree))
+                .convert(black_box(&arena))
                 .expect("bench/example: should succeed")
         });
     });
@@ -623,51 +582,17 @@ fn bench_pdf_complete_pipeline(c: &mut Criterion) {
                         .parse(cursor)
                         .expect("bench/example: should succeed");
 
-                    // Layout
-                    let engine = LayoutEngine::new();
-                    let area_tree = engine
-                        .layout(&arena)
-                        .expect("bench/example: should succeed");
-
                     // Render to PDF
                     let renderer = PdfRenderer::new();
-                    let pdf_doc = renderer
-                        .render(&area_tree)
-                        .expect("bench/example: should succeed");
-
-                    // Serialize to bytes
-                    pdf_doc.to_bytes().expect("bench/example: should succeed")
+                    renderer
+                        .convert(&arena)
+                        .expect("bench/example: should succeed")
                 });
             },
         );
     }
 
     group.finish();
-}
-
-fn bench_pdf_serialization(c: &mut Criterion) {
-    let xml = generate_medium_document();
-    let cursor = Cursor::new(xml.as_bytes());
-    let builder = FoTreeBuilder::new();
-    let arena = builder
-        .parse(cursor)
-        .expect("bench/example: should succeed");
-    let engine = LayoutEngine::new();
-    let area_tree = engine
-        .layout(&arena)
-        .expect("bench/example: should succeed");
-    let renderer = PdfRenderer::new();
-    let pdf_doc = renderer
-        .render(&area_tree)
-        .expect("bench/example: should succeed");
-
-    c.bench_function("pdf_rendering/serialization_to_bytes", |b| {
-        b.iter(|| {
-            black_box(&pdf_doc)
-                .to_bytes()
-                .expect("bench/example: should succeed")
-        });
-    });
 }
 
 // ============================================================================
@@ -681,16 +606,11 @@ fn bench_svg_render_simple(c: &mut Criterion) {
     let arena = builder
         .parse(cursor)
         .expect("bench/example: should succeed");
-    let engine = LayoutEngine::new();
-    let area_tree = engine
-        .layout(&arena)
-        .expect("bench/example: should succeed");
-
     c.bench_function("svg_rendering/simple_document", |b| {
         b.iter(|| {
             let renderer = SvgRenderer::new();
             renderer
-                .render_to_svg(black_box(&area_tree))
+                .convert(black_box(&arena))
                 .expect("bench/example: should succeed")
         });
     });
@@ -703,16 +623,11 @@ fn bench_svg_render_styled(c: &mut Criterion) {
     let arena = builder
         .parse(cursor)
         .expect("bench/example: should succeed");
-    let engine = LayoutEngine::new();
-    let area_tree = engine
-        .layout(&arena)
-        .expect("bench/example: should succeed");
-
     c.bench_function("svg_rendering/styled_graphics", |b| {
         b.iter(|| {
             let renderer = SvgRenderer::new();
             renderer
-                .render_to_svg(black_box(&area_tree))
+                .convert(black_box(&arena))
                 .expect("bench/example: should succeed")
         });
     });
@@ -728,19 +643,14 @@ fn bench_svg_render_multipage(c: &mut Criterion) {
         let arena = builder
             .parse(cursor)
             .expect("bench/example: should succeed");
-        let engine = LayoutEngine::new();
-        let area_tree = engine
-            .layout(&arena)
-            .expect("bench/example: should succeed");
-
         group.bench_with_input(
             BenchmarkId::from_parameter(format!("{}_pages", num_pages)),
-            &area_tree,
-            |b, area_tree| {
+            &arena,
+            |b, arena| {
                 b.iter(|| {
                     let renderer = SvgRenderer::new();
                     renderer
-                        .render_to_svg(black_box(area_tree))
+                        .convert(black_box(arena))
                         .expect("bench/example: should succeed")
                 });
             },
@@ -768,16 +678,10 @@ fn bench_svg_complete_pipeline(c: &mut Criterion) {
                         .parse(cursor)
                         .expect("bench/example: should succeed");
 
-                    // Layout
-                    let engine = LayoutEngine::new();
-                    let area_tree = engine
-                        .layout(&arena)
-                        .expect("bench/example: should succeed");
-
                     // Render to SVG
                     let renderer = SvgRenderer::new();
                     renderer
-                        .render_to_svg(&area_tree)
+                        .convert(&arena)
                         .expect("bench/example: should succeed")
                 });
             },
@@ -791,6 +695,9 @@ fn bench_svg_complete_pipeline(c: &mut Criterion) {
 // 5. ENCRYPTION OVERHEAD BENCHMARKS
 // ============================================================================
 
+/// An identifier of a file, which RC4 keys depend on
+const FILE_ID: &[u8] = b"0123456789abcdef";
+
 fn bench_encryption_setup(c: &mut Criterion) {
     let permissions = PdfPermissions::default();
 
@@ -801,8 +708,7 @@ fn bench_encryption_setup(c: &mut Criterion) {
                 black_box("user"),
                 black_box(permissions),
             );
-            let file_id = fop_render::pdf::security::generate_file_id("test-doc");
-            security.compute_encryption_dict(&file_id)
+            security.compute_encryption_dict(FILE_ID)
         });
     });
 }
@@ -810,8 +716,9 @@ fn bench_encryption_setup(c: &mut Criterion) {
 fn bench_encryption_encrypt_data(c: &mut Criterion) {
     let permissions = PdfPermissions::default();
     let security = PdfSecurity::new("owner", "user", permissions);
-    let file_id = fop_render::pdf::security::generate_file_id("test-doc");
-    let encryption_dict = security.compute_encryption_dict(&file_id);
+    let encryption_dict = security
+        .compute_encryption_dict(FILE_ID)
+        .expect("bench/example: should succeed");
 
     let test_data = b"This is a sample PDF stream content that needs to be encrypted. It contains multiple sentences and should be representative of typical PDF content.";
 
@@ -828,8 +735,9 @@ fn bench_encryption_encrypt_data(c: &mut Criterion) {
 fn bench_encryption_encrypt_large_data(c: &mut Criterion) {
     let permissions = PdfPermissions::default();
     let security = PdfSecurity::new("owner", "user", permissions);
-    let file_id = fop_render::pdf::security::generate_file_id("test-doc");
-    let encryption_dict = security.compute_encryption_dict(&file_id);
+    let encryption_dict = security
+        .compute_encryption_dict(FILE_ID)
+        .expect("bench/example: should succeed");
 
     let mut group = c.benchmark_group("encryption/encrypt_large_data");
 
@@ -866,15 +774,10 @@ fn bench_encryption_complete_pipeline_overhead(c: &mut Criterion) {
             let arena = builder
                 .parse(cursor)
                 .expect("bench/example: should succeed");
-            let engine = LayoutEngine::new();
-            let area_tree = engine
-                .layout(&arena)
-                .expect("bench/example: should succeed");
             let renderer = PdfRenderer::new();
-            let pdf_doc = renderer
-                .render(&area_tree)
-                .expect("bench/example: should succeed");
-            pdf_doc.to_bytes().expect("bench/example: should succeed")
+            renderer
+                .convert(&arena)
+                .expect("bench/example: should succeed")
         });
     });
 
@@ -886,23 +789,14 @@ fn bench_encryption_complete_pipeline_overhead(c: &mut Criterion) {
             let arena = builder
                 .parse(cursor)
                 .expect("bench/example: should succeed");
-            let engine = LayoutEngine::new();
-            let area_tree = engine
-                .layout(&arena)
-                .expect("bench/example: should succeed");
             let renderer = PdfRenderer::new();
-            let mut pdf_doc = renderer
-                .render(&area_tree)
+            let mut settings = renderer.document(&arena);
+            settings
+                .encrypt(black_box(security.clone()))
                 .expect("bench/example: should succeed");
-
-            // Apply encryption to the document
-            let file_id = fop_render::pdf::security::generate_file_id("benchmark-doc");
-            let encryption_dict = black_box(security.clone()).compute_encryption_dict(&file_id);
-            pdf_doc
-                .set_encryption(encryption_dict, file_id)
-                .expect("bench/example: should succeed");
-
-            pdf_doc.to_bytes().expect("bench/example: should succeed")
+            renderer
+                .convert_with(settings, &arena)
+                .expect("bench/example: should succeed")
         });
     });
 
@@ -937,8 +831,8 @@ fn bench_memory_arena_allocation(c: &mut Criterion) {
     group.finish();
 }
 
-fn bench_memory_area_tree_construction(c: &mut Criterion) {
-    let mut group = c.benchmark_group("memory/area_tree_construction");
+fn bench_memory_pages(c: &mut Criterion) {
+    let mut group = c.benchmark_group("memory/pages");
 
     for num_blocks in [100, 500, 1000, 2000].iter() {
         let xml = generate_fo_document(1, *num_blocks, true, true, false);
@@ -952,12 +846,7 @@ fn bench_memory_area_tree_construction(c: &mut Criterion) {
             BenchmarkId::from_parameter(format!("{}_blocks", num_blocks)),
             &arena,
             |b, arena| {
-                b.iter(|| {
-                    let engine = LayoutEngine::new();
-                    engine
-                        .layout(black_box(arena))
-                        .expect("bench/example: should succeed")
-                });
+                b.iter(|| laid_out(black_box(arena)));
             },
         );
     }
@@ -975,19 +864,14 @@ fn bench_memory_pdf_document_building(c: &mut Criterion) {
         let arena = builder
             .parse(cursor)
             .expect("bench/example: should succeed");
-        let engine = LayoutEngine::new();
-        let area_tree = engine
-            .layout(&arena)
-            .expect("bench/example: should succeed");
-
         group.bench_with_input(
             BenchmarkId::from_parameter(format!("{}_pages", num_pages)),
-            &area_tree,
-            |b, area_tree| {
+            &arena,
+            |b, arena| {
                 b.iter(|| {
                     let renderer = PdfRenderer::new();
                     renderer
-                        .render(black_box(area_tree))
+                        .convert(black_box(arena))
                         .expect("bench/example: should succeed")
                 });
             },
@@ -1007,44 +891,15 @@ fn bench_memory_string_allocation(c: &mut Criterion) {
         let arena = builder
             .parse(cursor)
             .expect("bench/example: should succeed");
-        let engine = LayoutEngine::new();
-        let area_tree = engine
-            .layout(&arena)
-            .expect("bench/example: should succeed");
         let renderer = SvgRenderer::new();
         renderer
-            .render_to_svg(&area_tree)
+            .convert(&arena)
             .expect("bench/example: should succeed")
     };
 
     group.bench_function("svg_to_string", |b| {
         b.iter(|| {
-            let _s = black_box(&svg_doc).clone();
-        });
-    });
-
-    let pdf_doc = {
-        let xml = generate_medium_document();
-        let cursor = Cursor::new(xml.as_bytes());
-        let builder = FoTreeBuilder::new();
-        let arena = builder
-            .parse(cursor)
-            .expect("bench/example: should succeed");
-        let engine = LayoutEngine::new();
-        let area_tree = engine
-            .layout(&arena)
-            .expect("bench/example: should succeed");
-        let renderer = PdfRenderer::new();
-        renderer
-            .render(&area_tree)
-            .expect("bench/example: should succeed")
-    };
-
-    group.bench_function("pdf_to_bytes", |b| {
-        b.iter(|| {
-            black_box(&pdf_doc)
-                .to_bytes()
-                .expect("bench/example: should succeed")
+            let _s = black_box(&svg_doc).to_string();
         });
     });
 
@@ -1079,14 +934,19 @@ criterion_group!(
 );
 
 criterion_group!(
+    name = flow_benches;
+    config = Criterion::default().sample_size(10);
+    targets = flow::bench_flow
+);
+
+criterion_group!(
     name = pdf_rendering_benches;
     config = Criterion::default();
     targets =
         bench_pdf_render_text_only,
         bench_pdf_render_styled_graphics,
         bench_pdf_render_tables,
-        bench_pdf_complete_pipeline,
-        bench_pdf_serialization
+        bench_pdf_complete_pipeline
 );
 
 criterion_group!(
@@ -1114,7 +974,7 @@ criterion_group!(
     config = Criterion::default();
     targets =
         bench_memory_arena_allocation,
-        bench_memory_area_tree_construction,
+        bench_memory_pages,
         bench_memory_pdf_document_building,
         bench_memory_string_allocation
 );
@@ -1122,6 +982,7 @@ criterion_group!(
 criterion_main!(
     parsing_benches,
     layout_benches,
+    flow_benches,
     pdf_rendering_benches,
     svg_rendering_benches,
     encryption_benches,

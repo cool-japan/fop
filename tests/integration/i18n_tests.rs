@@ -8,9 +8,8 @@
 //! - Various Unicode symbols and emoji
 //! - Mixed-language documents
 
+use super::{assert_all_text, probe};
 use fop_core::FoTreeBuilder;
-use fop_layout::LayoutEngine;
-use fop_render::PdfRenderer;
 use std::io::Cursor;
 
 /// Test Japanese text (Hiragana, Katakana, Kanji) in PDF
@@ -58,15 +57,8 @@ fn test_japanese_hiragana_katakana_kanji() {
         .parse(Cursor::new(fo_doc))
         .expect("Failed to parse Japanese FO document");
 
-    let engine = LayoutEngine::new();
-    let area_tree = engine
-        .layout(&fo_tree)
-        .expect("Failed to layout Japanese document");
-
-    let renderer = PdfRenderer::new();
-    let pdf = renderer
-        .render(&area_tree)
-        .expect("Failed to render Japanese PDF");
+    let pdf = probe(&fo_tree);
+    assert_all_text(fo_doc, &fo_tree);
 
     assert!(
         !pdf.pages.is_empty(),
@@ -111,15 +103,8 @@ fn test_chinese_simplified_traditional() {
         .parse(Cursor::new(fo_doc))
         .expect("Failed to parse Chinese FO document");
 
-    let engine = LayoutEngine::new();
-    let area_tree = engine
-        .layout(&fo_tree)
-        .expect("Failed to layout Chinese document");
-
-    let renderer = PdfRenderer::new();
-    let pdf = renderer
-        .render(&area_tree)
-        .expect("Failed to render Chinese PDF");
+    let pdf = probe(&fo_tree);
+    assert_all_text(fo_doc, &fo_tree);
 
     assert!(
         !pdf.pages.is_empty(),
@@ -164,15 +149,8 @@ fn test_korean_hangul() {
         .parse(Cursor::new(fo_doc))
         .expect("Failed to parse Korean FO document");
 
-    let engine = LayoutEngine::new();
-    let area_tree = engine
-        .layout(&fo_tree)
-        .expect("Failed to layout Korean document");
-
-    let renderer = PdfRenderer::new();
-    let pdf = renderer
-        .render(&area_tree)
-        .expect("Failed to render Korean PDF");
+    let pdf = probe(&fo_tree);
+    assert_all_text(fo_doc, &fo_tree);
 
     assert!(
         !pdf.pages.is_empty(),
@@ -221,15 +199,8 @@ fn test_mixed_cjk_document() {
         .parse(Cursor::new(fo_doc))
         .expect("Failed to parse mixed CJK document");
 
-    let engine = LayoutEngine::new();
-    let area_tree = engine
-        .layout(&fo_tree)
-        .expect("Failed to layout mixed CJK document");
-
-    let renderer = PdfRenderer::new();
-    let pdf = renderer
-        .render(&area_tree)
-        .expect("Failed to render mixed CJK PDF");
+    let pdf = probe(&fo_tree);
+    assert_all_text(fo_doc, &fo_tree);
 
     assert!(
         !pdf.pages.is_empty(),
@@ -270,15 +241,8 @@ fn test_arabic_rtl_text() {
         .parse(Cursor::new(fo_doc))
         .expect("Failed to parse Arabic FO document");
 
-    let engine = LayoutEngine::new();
-    let area_tree = engine
-        .layout(&fo_tree)
-        .expect("Failed to layout Arabic document");
-
-    let renderer = PdfRenderer::new();
-    let pdf = renderer
-        .render(&area_tree)
-        .expect("Failed to render Arabic PDF");
+    let pdf = probe(&fo_tree);
+    assert_all_text(fo_doc, &fo_tree);
 
     assert!(
         !pdf.pages.is_empty(),
@@ -335,15 +299,8 @@ fn test_unicode_symbols_and_emoji() {
         .parse(Cursor::new(fo_doc))
         .expect("Failed to parse symbols document");
 
-    let engine = LayoutEngine::new();
-    let area_tree = engine
-        .layout(&fo_tree)
-        .expect("Failed to layout symbols document");
-
-    let renderer = PdfRenderer::new();
-    let pdf = renderer
-        .render(&area_tree)
-        .expect("Failed to render symbols PDF");
+    let pdf = probe(&fo_tree);
+    assert_all_text(fo_doc, &fo_tree);
 
     assert!(
         !pdf.pages.is_empty(),
@@ -404,15 +361,8 @@ fn test_european_languages_diacritics() {
         .parse(Cursor::new(fo_doc))
         .expect("Failed to parse European languages document");
 
-    let engine = LayoutEngine::new();
-    let area_tree = engine
-        .layout(&fo_tree)
-        .expect("Failed to layout European languages document");
-
-    let renderer = PdfRenderer::new();
-    let pdf = renderer
-        .render(&area_tree)
-        .expect("Failed to render European languages PDF");
+    let pdf = probe(&fo_tree);
+    assert_all_text(fo_doc, &fo_tree);
 
     assert!(
         !pdf.pages.is_empty(),
@@ -473,15 +423,8 @@ fn test_realistic_japanese_business_document() {
         .parse(Cursor::new(fo_doc))
         .expect("Failed to parse Japanese invoice");
 
-    let engine = LayoutEngine::new();
-    let area_tree = engine
-        .layout(&fo_tree)
-        .expect("Failed to layout Japanese invoice");
-
-    let renderer = PdfRenderer::new();
-    let pdf = renderer
-        .render(&area_tree)
-        .expect("Failed to render Japanese invoice PDF");
+    let pdf = probe(&fo_tree);
+    assert_all_text(fo_doc, &fo_tree);
 
     assert!(
         !pdf.pages.is_empty(),

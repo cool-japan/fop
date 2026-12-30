@@ -1,0 +1,31 @@
+summary = """
+text-align inside and outside (XSL-FO 1.1, 7.16.9): the binding edge is the left one on
+odd pages of an lr-tb document."""
+
+[[check]]
+kind = "anchor"
+page = 1
+word = "IN1"
+left = 20
+derivation = "Page 1 is odd: inside is left."
+
+[[check]]
+kind = "anchor"
+page = 1
+word = "OUT1"
+right = 280
+derivation = "Page 1 is odd: inside is left."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "IN2"
+right = 280
+derivation = "Page 2 is even: inside is right."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "OUT2"
+left = 20
+derivation = "Page 2 is even: inside is right."

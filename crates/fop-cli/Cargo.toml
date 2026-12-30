@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
-description = "Command-line interface for Apache FOP - XSL-FO to PDF converter"
+description = "Command-line XSL-FO processor in Rust with Apache FOP compatible syntax (PDF, PostScript, SVG, PNG, JPEG, text)"
 documentation = "https://docs.rs/fop-cli"
 license.workspace = true
 repository.workspace = true
@@ -16,18 +16,31 @@ readme = "README.md"
 [[bin]]
 name = "fop"
 path = "src/main.rs"
+# The library has the same name, and one would overwrite the pages of the other
+doc = false
+
+[lints]
+workspace = true
+
+[features]
+default = ["xslt"]
+# --xml and --xsl
+xslt = ["fop/xslt"]
 
 [dependencies]
 # FOP crates
-fop-types = { workspace = true }
+fop = { workspace = true, features = ["config", "fs", "gif", "hyphenation", "raster", "segment-icu", "system-fonts", "tiff"] }
+fop-context = { workspace = true }
 fop-core = { workspace = true }
-fop-layout = { workspace = true }
-fop-render = { workspace = true, features = ["raster"] }
+fop-render = { workspace = true }
 fop-pdf-renderer = { workspace = true }
 
 # CLI and argument parsing
 clap = { workspace = true }
 anyhow = { workspace = true }
+
+# Ctrl-C and SIGTERM
+signal-hook = { workspace = true }
 
 # Progress reporting and output
 indicatif = { workspace = true }
@@ -37,15 +50,14 @@ console = { workspace = true }
 env_logger = { workspace = true }
 log = { workspace = true }
 
-# Error handling
-thiserror = { workspace = true }
-
-# Utilities
-humantime = { workspace = true }
-bytesize = { workspace = true }
+# JSON reports
 serde_json = { workspace = true }
 
 [dev-dependencies]
+# The fonts of the computer
+fop-fonts = { workspace = true, features = ["system-fonts"] }
+dejavu = { workspace = true }
 tempfile = { workspace = true }
 assert_cmd = { workspace = true }
-predicates = { workspace = true }
+# The PDF reader of the tests
+oxiarc-deflate = { workspace = true }

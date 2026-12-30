@@ -1,0 +1,43 @@
+summary = "hyphenation-ladder-count, hyphenation-push-character-count, hyphenation-character and hyphenate (XSL-FO 1.1, 7.10 and 7.16.1)."
+
+[recall]
+minimum = 0.61
+derivation = "Five of the 13 words of the source are painted in two parts: 8 / 13 = 0.615."
+
+[[check]]
+kind = "words"
+expect = "zum Eisen- bahn a Ei- senbahn vom Ei- senbahn a Eisenbahn an Ei- senbahn so Eisen= bahn ab Eisenbahn"
+derivation = """
+A line of 60 holds 10 characters, and the places are Ei|sen|bahn. In the first block "zum Eisen-"
+and "bahn a Ei-" fill two lines exactly. With one hyphen in a row the line after the first hyphen
+must end after "a": "vom Ei-" and "senbahn a" leave 3 and 1 characters free, "vom Eisen-" and
+"bahn a" 0 and 4, and the cost of a line grows with the sixth power of what is free. With 5
+letters after the hyphen only Ei|senbahn is left. The character = is painted as the hyphen.
+Without hyphenation the word begins a new line."""
+
+[[check]]
+kind = "anchor"
+word = "vom"
+left = 20
+baseline = 64.36
+derivation = "The fourth line: 28.36 + 3 x 12."
+
+[[check]]
+kind = "anchor"
+word = "an"
+left = 20
+baseline = 100.36
+derivation = "Three lines later, as the second block has three lines too."
+
+[[check]]
+kind = "anchor"
+word = "so"
+left = 20
+baseline = 124.36
+derivation = "Two lines later."
+
+[[check]]
+kind = "inside"
+left = 20
+right = 80
+derivation = "Nothing sticks out."

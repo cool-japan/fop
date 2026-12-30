@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
-description = "WebAssembly bindings for Apache FOP - XSL-FO to PDF converter"
+description = "WebAssembly bindings for the fop XSL-FO processor (PDF, PostScript, SVG, PNG, JPEG and text output, XSLT)"
 documentation = "https://docs.rs/fop-wasm"
 license.workspace = true
 repository.workspace = true
@@ -16,14 +16,39 @@ keywords = ["xsl-fo", "pdf", "wasm", "webassembly"]
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[lints]
+workspace = true
+
+# The README has the size of each. npm-publish.yml builds with the defaults, and users of
+# the npm package cannot choose others. So they have everything that a program cannot supply
+# in another way, except the models for Thai (segment-icu); patterns for hyphenation can be
+# added while the program runs.
+[features]
+default = ["config", "gif", "raster", "tiff", "woff", "xslt"]
+# setConfiguration()
+config = ["fop/config"]
+# PNG and JPEG
+raster = ["fop/raster"]
+# The option stylesheet
+xslt = ["fop/xslt"]
+# The words of Thai, Lao, Khmer and Burmese, and the finer rules of line breaking
+segment-icu = ["fop/segment-icu"]
+# Fonts in WOFF and WOFF2
+woff = ["fop/woff"]
+tiff = ["fop/tiff"]
+gif = ["fop/gif"]
+# Patterns for 34 languages
+hyphenation = ["fop/hyphenation"]
+
 [dependencies]
-fop-types = { workspace = true }
+fop = { workspace = true }
+fop-context = { workspace = true }
+fop-resources = { workspace = true }
+fop-fonts = { workspace = true }
 fop-core = { workspace = true }
-fop-layout = { workspace = true }
-fop-render = { workspace = true, default-features = false }
 wasm-bindgen = { workspace = true }
 js-sys = { workspace = true }
-serde-wasm-bindgen = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 wasm-bindgen-test = { workspace = true }

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A line of the body has three words on odd pages and two on even ones. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="odd" page-width="130pt" page-height="76pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+    <fo:simple-page-master master-name="even" page-width="106pt" page-height="76pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+    <fo:page-sequence-master master-name="alternating">
+      <fo:repeatable-page-master-alternatives>
+        <fo:conditional-page-master-reference master-reference="odd" odd-or-even="odd"/>
+        <fo:conditional-page-master-reference master-reference="even" odd-or-even="even"/>
+      </fo:repeatable-page-master-alternatives>
+    </fo:page-sequence-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="alternating">
+    <fo:flow flow-name="xsl-region-body" font-family="Courier" font-size="10pt" line-height="12pt">
+      <fo:list-block background-color="#ffcc00">
+        <fo:list-item>
+          <fo:list-item-label end-indent="label-end()"><fo:block orphans="1" widows="1">one two six ten odd few own</fo:block></fo:list-item-label>
+          <fo:list-item-body start-indent="body-start()"><fo:block>ace act add age aid aim air ale all and ant any ape arm art ash ask bad bag</fo:block></fo:list-item-body>
+        </fo:list-item>
+      </fo:list-block>
+      <fo:block>end</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

@@ -3,6 +3,8 @@
 //! Part of the XSL-FO 1.1 conformance test suite.
 //! Reference: https://www.w3.org/TR/xsl11/
 
+use std::io::Cursor;
+
 // ---------------------------------------------------------------------------
 // Section PS rendering: PostScript and Text output
 // ---------------------------------------------------------------------------
@@ -199,12 +201,11 @@ fn conformance_svg_output_text() {
     let fo_tree = fop_core::FoTreeBuilder::new()
         .parse(Cursor::new(fo_xml))
         .expect("parse should succeed");
-    let engine = fop_layout::LayoutEngine::new();
-    let area_tree = engine.layout(&fo_tree).expect("layout should succeed");
     let renderer = fop_render::SvgRenderer::new();
     let svg = renderer
-        .render_to_svg(&area_tree)
-        .expect("SVG render should succeed");
+        .convert(&fo_tree)
+        .expect("SVG render should succeed")
+        .to_string();
 
     assert!(!svg.is_empty(), "SVG output should not be empty");
     assert!(svg.contains("<svg"), "SVG should contain svg element");
@@ -470,4 +471,220 @@ fn conformance_output_format_ps_has_adobe_header() {
     assert!(!bytes.is_empty(), "PS output should not be empty");
     let ps_str = String::from_utf8_lossy(&bytes);
     assert!(ps_str.starts_with("%!"), "PostScript should start with %!");
+}
+
+/// A soft hyphen where a line ends is a visible one there (Unicode
+/// Standard Annex 14, class BA) and nothing elsewhere. "Kinder" is 27.77pt wide in Times of 10pt,
+/// so that "Kindergarten" does not fit into 40pt.
+#[test]
+fn soft_hyphens_show_at_the_end_of_lines() {
+    let fo = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-size="10pt">
+      <fo:layout-master-set>
+        <fo:simple-page-master master-name="p" page-width="40pt" page-height="99pt">
+          <fo:region-body/>
+        </fo:simple-page-master>
+      </fo:layout-master-set>
+      <fo:page-sequence master-reference="p"><fo:flow flow-name="xsl-region-body">
+        <fo:block>Kinder&#xAD;garten</fo:block><fo:block>a&#xAD;b</fo:block>
+      </fo:flow></fo:page-sequence></fo:root>"#;
+    let fo = fop_core::FoTreeBuilder::new()
+        .parse_str(fo)
+        .expect("test: a tree");
+    let ps = fop_render::PsRenderer::new()
+        .convert(&fo)
+        .expect("test: PostScript");
+    assert!(ps.contains("(Kinder-)") && ps.contains("(garten)") && ps.contains("(ab)"));
+    let svg = fop_render::SvgRenderer::new()
+        .convert(&fo)
+        .expect("test: SVG");
+    assert_eq!(svg.to_string().matches(">-</tspan>").count(), 1);
+    let mut settings = fop_render::PdfRenderer::new().document(&fo);
+    settings.compress = false;
+    let pdf = fop_render::PdfRenderer::new().convert_with(settings, &fo);
+    let pdf = pdf.expect("test: PDF");
+    let pdf: String = pdf.into_iter().map(char::from).collect();
+    assert_eq!(pdf.matches("-) Tj").count(), 1, "{pdf}");
+}
+
+/// The ends of all curves in PDF, PostScript and SVG, without a page
+fn ends_of_curves(tree: &fop_core::FoTree) -> [Vec<(i32, i32)>; 3] {
+    let ps = fop_render::PsRenderer::new().convert(tree);
+    let ps = ps.expect("test: PostScript");
+    let svg = fop_render::SvgRenderer::new().convert(tree);
+    let svg = svg.expect("test: SVG").to_string();
+    let mut settings = fop_render::PdfRenderer::new().document(tree);
+    settings.compress = false;
+    let pdf = fop_render::PdfRenderer::new().convert_with(settings, tree);
+    let pdf: String = pdf
+        .expect("test: PDF")
+        .into_iter()
+        .map(char::from)
+        .collect();
+    // The ends of the curves: those of the background, and the outer ones of the border
+    let ends = |curves: Vec<Vec<f64>>| {
+        let mut ends: Vec<(i32, i32)> = curves
+            .iter()
+            .map(|numbers| (numbers[4].round() as i32, numbers[5].round() as i32))
+            .collect();
+        ends.sort_unstable();
+        ends.dedup();
+        ends
+    };
+    let numbers = |text: &str| -> Vec<f64> {
+        let numbers = text.split_whitespace().map(str::parse);
+        numbers.map(|n| n.expect("test: a number")).collect()
+    };
+    let by_operator = |text: &str, operator: &str| {
+        let lines = text.lines().filter_map(|line| line.strip_suffix(operator));
+        ends(lines.map(numbers).filter(|n| n.len() == 6).collect())
+    };
+    let in_svg = {
+        let curves = svg.split('C').skip(1).map(|part| {
+            let end = part.find(|c: char| c.is_ascii_alphabetic() || c == '"');
+            numbers(&part[..end.expect("test: the end of a curve")])
+        });
+        ends(curves.collect())
+    };
+    [by_operator(&pdf, " c"), by_operator(&ps, " C"), in_svg]
+}
+
+/// The pixels of every page, one for each point
+fn pixels(tree: &fop_core::FoTree) -> Vec<Vec<[u8; 3]>> {
+    let raster = fop_render::RasterRenderer::new(72);
+    let pages = raster.convert(tree, fop_render::RasterFormat::Png);
+    let pages = pages.expect("test: PNG").into_iter().map(|png| {
+        let decoder = oxiarc_png::Decoder::new(Cursor::new(png));
+        let mut reader = decoder.read_info().expect("test: PNG");
+        let mut pixels = vec![0; reader.output_buffer_size().expect("test: a size")];
+        let info = reader.next_frame(&mut pixels).expect("test: pixels");
+        let samples = info.color_type.samples();
+        let pixels = pixels.chunks_exact(samples);
+        pixels.map(|pixel| [pixel[0], pixel[1], pixel[2]]).collect()
+    });
+    pages.collect()
+}
+
+/// `fox:border-radius` with two radii in every format. The box is 100pt by 60pt at (20, 20), so
+/// that its corners are quarters of ellipses from (20, 30) to (40, 20) and so on, and those of
+/// the inner edge of the border from (22, 30) to (40, 22).
+#[test]
+fn corners_are_the_same_ellipses_in_all_formats() {
+    let fo = r##"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"
+        xmlns:fox="http://xmlgraphics.apache.org/fop/extensions">
+      <fo:layout-master-set>
+        <fo:simple-page-master master-name="p" page-width="140pt" page-height="100pt">
+          <fo:region-body margin="20pt"/>
+        </fo:simple-page-master>
+      </fo:layout-master-set>
+      <fo:page-sequence master-reference="p"><fo:flow flow-name="xsl-region-body">
+        <fo:block-container height="56pt" border="2pt solid #0000ff" margin="0pt"
+          background-color="#ffff00" fox:border-radius="20pt 10pt"><fo:block/></fo:block-container>
+      </fo:flow></fo:page-sequence></fo:root>"##;
+    let tree = fop_core::FoTreeBuilder::new()
+        .parse_str(fo)
+        .expect("test: a tree");
+    let [pdf, ps, svg] = ends_of_curves(&tree);
+    let expected = [
+        (20, 30),
+        (22, 30),
+        (40, 78),
+        (40, 80),
+        (100, 20),
+        (100, 22),
+        (118, 70),
+        (120, 70),
+    ];
+    // `y` goes upwards in PDF and PostScript, and the box is in the middle of the page.
+    let mut mirrored = expected.map(|(x, y)| (x, 100 - y));
+    mirrored.sort_unstable();
+    assert_eq!(pdf, expected);
+    assert_eq!(ps, expected);
+    assert_eq!(svg, mirrored);
+
+    let pages = pixels(&tree);
+    let at = |x: usize, y: usize| pages[0][y * 140 + x];
+    let (white, blue, yellow) = ([255; 3], [0, 0, 255], [255, 255, 0]);
+    for (x, y, color) in [
+        // On the diagonal of the corner, the ellipse with the centre (40, 30) is at (25.9, 22.9).
+        (24, 21, white),
+        (115, 78, white),
+        (70, 20, blue),
+        (20, 50, blue),
+        (119, 50, blue),
+        (70, 50, yellow),
+        (30, 27, yellow),
+        // A circle of 10pt would have this inside.
+        (28, 20, white),
+    ] {
+        assert_eq!(at(x, y), color, "({x}, {y})");
+    }
+}
+
+/// A box that goes on on the next page has its round corners where it begins and where it ends:
+/// the border is cut at the break, as if the box had not been divided (CSS Backgrounds and
+/// Borders 3, 6.1, `slice`, which is what `fox:border-radius` had always meant).
+///
+/// On each page it is 100pt wide and 52pt high, at (20, 20).
+#[test]
+fn corners_are_round_on_both_pages_of_a_box() {
+    let part = r#"<fo:block-container height="50pt"><fo:block/></fo:block-container>"#;
+    let fo = format!(
+        r##"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"
+        xmlns:fox="http://xmlgraphics.apache.org/fop/extensions">
+      <fo:layout-master-set>
+        <fo:simple-page-master master-name="p" page-width="140pt" page-height="100pt">
+          <fo:region-body margin="20pt"/>
+        </fo:simple-page-master>
+      </fo:layout-master-set>
+      <fo:page-sequence master-reference="p"><fo:flow flow-name="xsl-region-body">
+        <fo:block border="2pt solid #0000ff" margin="0pt" background-color="#ffff00"
+          fox:border-radius="10pt">{part}{part}</fo:block>
+      </fo:flow></fo:page-sequence></fo:root>"##
+    );
+    let tree = fop_core::FoTreeBuilder::new().parse_str(&fo);
+    let tree = tree.expect("test: a tree");
+    // Between which points each corner goes, for the outer and the inner edge of the border:
+    // the upper ones on the first page, and the lower ones on the second page
+    let from_top = [
+        [(20, 30), (30, 20)],
+        [(22, 30), (30, 22)],
+        [(110, 20), (120, 30)],
+        [(110, 22), (118, 30)],
+        [(20, 62), (30, 72)],
+        [(22, 62), (30, 70)],
+        [(110, 72), (120, 62)],
+        [(110, 70), (118, 62)],
+    ];
+    let from_below = from_top.map(|edge| edge.map(|(x, y)| (x, 100 - y)));
+    let [pdf, ps, svg] = ends_of_curves(&tree);
+    for (ends, edges) in [(pdf, from_below), (ps, from_below), (svg, from_top)] {
+        // Each curve has one of the points as its end, and there are no other curves.
+        let is_there = |edge: &[(i32, i32); 2]| edge.iter().any(|point| ends.contains(point));
+        assert!(edges.iter().all(is_there), "{ends:?}");
+        let points = edges.as_flattened();
+        assert!(ends.iter().all(|end| points.contains(end)), "{ends:?}");
+    }
+
+    let pages = pixels(&tree);
+    assert_eq!(pages.len(), 2);
+    let (white, blue, yellow) = ([255; 3], [0, 0, 255], [255, 255, 0]);
+    for (page, x, y, color) in [
+        // Beside the curves, on the lines, and where the box is cut
+        (0, 21, 21, white),
+        (0, 118, 21, white),
+        (0, 70, 20, blue),
+        (0, 20, 71, blue),
+        (0, 119, 71, blue),
+        (0, 70, 71, yellow),
+        (0, 70, 73, white),
+        (1, 20, 20, blue),
+        (1, 119, 20, blue),
+        (1, 70, 20, yellow),
+        (1, 21, 70, white),
+        (1, 118, 70, white),
+        (1, 70, 71, blue),
+    ] {
+        let found = pages[page][y * 140 + x];
+        assert_eq!(found, color, "({x}, {y}) on page {}", page + 1);
+    }
 }

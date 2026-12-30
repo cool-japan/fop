@@ -1,0 +1,123 @@
+summary = """
+A paragraph on pages with bodies of different sizes (XSL-FO 1.1, 6.4.7 to 6.4.12 and 7.20.7)."""
+
+[[check]]
+kind = "page-count"
+expect = 4
+derivation = "Two pages in each sequence."
+
+[[check]]
+kind = "page-size"
+page = 1
+width = 146
+height = 76
+derivation = "The single page master."
+
+[[check]]
+kind = "page-size"
+page = 2
+width = 98
+height = 140
+derivation = "The repeatable page master."
+
+[[check]]
+kind = "page-size"
+page = 3
+width = 146
+height = 76
+derivation = "Not the last page."
+
+[[check]]
+kind = "page-size"
+page = 4
+width = 98
+height = 76
+derivation = "The last page of its sequence."
+
+[[check]]
+kind = "words"
+page = 1
+expect = "ace act add age aid aim air ale"
+derivation = "The body is 106pt wide and 36pt high: three lines of 94pt, for four words of 18pt with spaces of 6pt. The thirteenth word would be a widow, so the third line goes with it."
+
+[[check]]
+kind = "words"
+page = 2
+expect = "all and ant any ape"
+derivation = "The five other words."
+
+[[check]]
+kind = "same-line"
+page = 1
+expect = "ace act add age"
+derivation = "4 x 18 + 3 x 6 = 90 is not more than 94."
+
+[[check]]
+kind = "same-line"
+page = 1
+expect = "aid aim air ale"
+derivation = "The next four words."
+
+[[check]]
+kind = "same-line"
+page = 2
+expect = "all and"
+derivation = "The body is 58pt wide: lines of 46pt, for two words of 42pt together."
+
+[[check]]
+kind = "same-line"
+page = 2
+expect = "ant any"
+derivation = "The next two words."
+
+[[check]]
+kind = "same-line"
+page = 2
+expect = "ape"
+derivation = "The last word is on the third line: two lines would be enough for widows."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "all"
+left = 32
+baseline = 28.36
+derivation = "The indent is kept: 20 + 12. The line is the first one of the page: 20 + (12 + 4.72) / 2."
+
+[[check]]
+kind = "fill"
+page = 1
+colour = "#ffcc00"
+area = [32, 20, 126, 44]
+derivation = "The background of two lines, from the indent to the end of the body."
+
+[[check]]
+kind = "fill"
+page = 2
+colour = "#ffcc00"
+area = [32, 20, 78, 56]
+derivation = "The background of three lines on the narrow page."
+
+[[check]]
+kind = "words"
+page = 3
+expect = "arm art ash ask bad bag bat bay bed bee beg bet"
+derivation = "Three lines of four words."
+
+[[check]]
+kind = "words"
+page = 4
+expect = "big bit bow box boy bug"
+derivation = "Six words are left, three lines of two words, which fit the 36pt of the last page."
+
+[[check]]
+kind = "same-line"
+page = 4
+expect = "big bit"
+derivation = "46pt again: two words in a line."
+
+[[check]]
+kind = "same-line"
+page = 4
+expect = "boy bug"
+derivation = "The third line."

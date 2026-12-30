@@ -1,0 +1,26 @@
+<!-- Blocks, containers, lists, floats and footnotes over several pages with columns -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="p" page-width="240pt" page-height="120pt"><fo:region-body margin="6pt" column-count="2" column-gap="8pt"/></fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="p">
+    <fo:static-content flow-name="xsl-footnote-separator"><fo:block><fo:leader leader-pattern="rule"/></fo:block></fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block>One two three four five six seven eight nine ten eleven twelve thirteen.</fo:block>
+      <fo:block border="1pt solid black" space-before="4pt" space-after="4pt"><fo:block>In a frame, with several lines of text that go on for a while.</fo:block></fo:block>
+      <fo:block-container><fo:block>In a container that has more than one line of text in it.</fo:block></fo:block-container>
+      <fo:block-container width="60pt" height="20pt" border="1pt solid black"><fo:block>Too much text for this small container of twenty points</fo:block></fo:block-container>
+      <fo:block-container absolute-position="absolute" top="30pt" left="60pt" width="40pt"><fo:block>Placed</fo:block></fo:block-container>
+      <fo:list-block>
+        <fo:list-item><fo:list-item-label end-indent="label-end()"><fo:block text-align="end">1.</fo:block></fo:list-item-label><fo:list-item-body start-indent="body-start()"><fo:block>First item with two lines</fo:block></fo:list-item-body></fo:list-item>
+        <fo:list-item><fo:list-item-label end-indent="label-end()"><fo:block>2.<fo:block>b</fo:block></fo:block></fo:list-item-label><fo:list-item-body start-indent="body-start()"><fo:block font-size="16pt">Second</fo:block></fo:list-item-body></fo:list-item>
+      </fo:list-block>
+      <fo:block>A note<fo:footnote><fo:inline>1</fo:inline><fo:footnote-body><fo:block>The text of the note</fo:block></fo:footnote-body></fo:footnote> here.</fo:block>
+      <fo:block><fo:float float="start"><fo:block-container width="30pt" height="30pt"><fo:block>side</fo:block></fo:block-container></fo:float>Beside the float are several words on lines that are shorter.</fo:block>
+      <fo:block>After the float are further words.</fo:block>
+      <fo:block><fo:float float="before"><fo:block>on top</fo:block></fo:float>One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen.</fo:block>
+      <fo:block>One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen.</fo:block>
+      <fo:block>The end</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

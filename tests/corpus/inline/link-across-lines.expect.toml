@@ -1,0 +1,92 @@
+summary = "A link over a line break (XSL-FO 1.1, 6.9.2): every line has a part of it, with its border (4.3.1)."
+
+[[check]]
+kind = "same-line"
+expect = "w01 w02 w03 w04"
+derivation = """
+w is 7.22 wide in Helvetica and a digit 5.56; with w04 the line has 82.26 of 100, and
+w05 would need 21.68 more."""
+
+[[check]]
+kind = "same-line"
+expect = "w05 w06 w07"
+derivation = "The rest."
+
+[[check]]
+kind = "anchor"
+word = "w03"
+left = 62.24
+baseline = 28.56
+derivation = "Three times 18.34 for a word, less one, and two spaces of 2.78: 20 + 42.24. Baseline: (12 + 5.11) / 2 = 8.56 below the top of its line."
+
+[[check]]
+kind = "anchor"
+word = "w04"
+left = 83.36
+baseline = 28.56
+derivation = "One word and one space after w03. Baseline: (12 + 5.11) / 2 = 8.56 below the top of its line."
+
+[[check]]
+kind = "anchor"
+word = "w05"
+left = 20
+baseline = 40.56
+derivation = "The second line begins at the edge. Baseline: (12 + 5.11) / 2 = 8.56 below the top of its line."
+
+[[check]]
+kind = "anchor"
+word = "w06"
+left = 41.68
+baseline = 40.56
+derivation = "w is 7.78 wide in Helvetica-Bold: 20 + 18.90 + 2.78. Baseline: (12 + 5.11) / 2 = 8.56 below the top of its line."
+
+[[check]]
+kind = "anchor"
+word = "w07"
+left = 62.8
+baseline = 40.56
+derivation = "Again 18.34 + 2.78. Baseline: (12 + 5.11) / 2 = 8.56 below the top of its line."
+
+[[check]]
+kind = "link"
+word = "w03"
+uri = "https://example.org/"
+derivation = "The link goes on in the second line and around the inline."
+
+[[check]]
+kind = "link"
+word = "w04"
+uri = "https://example.org/"
+derivation = "The link goes on in the second line and around the inline."
+
+[[check]]
+kind = "link"
+word = "w05"
+uri = "https://example.org/"
+derivation = "The link goes on in the second line and around the inline."
+
+[[check]]
+kind = "link"
+word = "w06"
+uri = "https://example.org/"
+derivation = "The link goes on in the second line and around the inline."
+
+[[check]]
+kind = "rule"
+orientation = "horizontal"
+at = 30.88
+from = 62.24
+to = 102.26
+colour = "#cc0000"
+width = 0.5
+derivation = "From w03 to the end of w04. The border is below the descender: 28.56 + 2.07 + 0.25."
+
+[[check]]
+kind = "rule"
+orientation = "horizontal"
+at = 42.88
+from = 20
+to = 60.02
+colour = "#cc0000"
+width = 0.5
+derivation = "From w05 to the end of w06, 12pt lower."

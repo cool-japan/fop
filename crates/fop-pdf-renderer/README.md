@@ -3,23 +3,26 @@
 [![crates.io](https://img.shields.io/crates/v/fop-pdf-renderer.svg)](https://crates.io/crates/fop-pdf-renderer)
 [![docs.rs](https://docs.rs/fop-pdf-renderer/badge.svg)](https://docs.rs/fop-pdf-renderer)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/cool-japan/fop/blob/master/LICENSE)
-[![Pure Rust](https://img.shields.io/badge/Pure-Rust-orange.svg)](https://www.rust-lang.org/)
 
 A pure Rust PDF-to-image renderer. Parses PDF documents and rasterizes pages to RGBA/PNG images without any C or native dependencies. Designed to complement the `fop-render` crate by enabling self-contained verification of generated PDF output.
 
-New in 0.1.3: clipping paths and the palettes of indexed images are applied, literal strings are decoded completely, text extraction follows the encoding of simple fonts, and a stray delimiter in page content no longer causes an endless loop. API change: `DrawCommand::DrawGlyph` carries one struct, and all draw commands have a field `clip`.
+## What is supported
 
-## Features
+The renderer covers what FOP writes and the common core of PDF. It is not a general-purpose viewer. **Anything it skips or approximates is reported** as a `Diagnostic`, or is an error if the page or document cannot be used at all.
 
-- **Pure Rust** — zero C/C++ or native library dependencies
-- **PDF parsing** — xref table and xref-stream (PDF 1.5+) cross-reference parsing, indirect object resolution, full page-tree traversal. Object streams, incremental updates, and encrypted files are not supported; an encrypted file gives white pages and no text, without an error
-- **Content stream interpretation** — tokenizes and interprets PDF content operators (path construction, fills, strokes, text, images, graphics state)
-- **Stream filter decoding** — FlateDecode (zlib/deflate), DCTDecode (JPEG pass-through), ASCIIHexDecode, and chained filter pipelines
-- **Rasterization** — DPI-scalable rendering via [tiny-skia](https://crates.io/crates/tiny-skia); anti-aliased fill and stroke paths, image compositing
-- **Font handling** — embedded TrueType font extraction via [ttf-parser](https://crates.io/crates/ttf-parser); ToUnicode CMap decoding; composite (Type0) font support
-- **PNG output** — lossless RGBA PNG encoding via the [oxiarc-png](https://crates.io/crates/oxiarc-png) crate
-- **CLI tool** — `fop-render-pdf` binary for batch and single-page rendering from the command line
-- **Error handling** — structured `PdfRenderError` enum with descriptive variants
+| Area | Supported | Reported, not rendered |
+|---|---|---|
+| Structure | cross-reference tables and streams, incremental updates (`/Prev`, `/XRefStm`), indirect references everywhere, inherited page attributes, `/CropBox`, `/Rotate`, `/UserUnit` | object streams; encryption (always an error) |
+| Filters | FlateDecode with PNG and TIFF predictors, ASCIIHexDecode, ASCII85Decode, RunLengthDecode, DCTDecode for images | LZWDecode, CCITTFaxDecode, JBIG2Decode, JPXDecode, Crypt |
+| Graphics | paths, clipping, strokes with caps, joins and dashes, opacity, form XObjects, transparency groups, soft masks, blend modes, axial and radial shadings, tiling patterns, appearances of annotations | shadings of other types or that end, sampled and PostScript functions, patterns without colours or whose cells overlap, knockout groups (painted as others), what is below a group that is not isolated for the blend modes in it, transfer functions of masks, overprint, optional content |
+| Colour | DeviceGray, DeviceRGB, DeviceCMYK (without colour profile) | ICCBased and Cal* (drawn as device colours), Separation (drawn in gray), Indexed outside of images, Lab, DeviceN |
+| Text | embedded TrueType, OpenType and CID-keyed CFF fonts, `/Widths`, `/W`, `/CIDToGIDMap`, the standard 14 fonts with their metrics and encodings (drawn with an installed substitute), ToUnicode | Type 1, simple CFF and Type 3 font programs, CMaps other than Identity-H, most glyph names in `/Differences`, encodings other than WinAnsi, MacRoman and Standard beyond ASCII, stroked or clipping text |
+| Images | 1 to 16 bits per sample in the device colour spaces, Indexed, JPEG, `/SMask`, `/Decode` | inline images, image masks, `/Mask`, `/Matte` |
+
+Other properties:
+
+- **Pure Rust**: no C, C++ or native library dependencies
+- **Bounded**: sizes, nesting depths and the work per page are checked against `Limits`, because they come from the file. Malformed input gives an error or a diagnostic. The crate has regression tests and [fuzz targets](https://github.com/cool-japan/fop/tree/master/fuzz) for this.
 
 ## Installation
 
@@ -33,14 +36,14 @@ Or add it manually to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-fop-pdf-renderer = "0.1.3"
+fop-pdf-renderer = "0.2"
 ```
 
 ## Usage
 
 ### Render a single page to a PNG file
 
-```rust
+```rust,no_run
 use fop_pdf_renderer::PdfRenderer;
 
 fn main() -> fop_pdf_renderer::Result<()> {
@@ -58,7 +61,7 @@ fn main() -> fop_pdf_renderer::Result<()> {
 
 ### Render a page to in-memory RGBA pixels
 
-```rust
+```rust,no_run
 use fop_pdf_renderer::PdfRenderer;
 
 fn main() -> fop_pdf_renderer::Result<()> {
@@ -75,6 +78,11 @@ fn main() -> fop_pdf_renderer::Result<()> {
         page.pixels.len()
     );
 
+    // Anything that is missing or approximated
+    for problem in renderer.diagnostics().iter().chain(&page.diagnostics) {
+        eprintln!("warning: {}", problem);
+    }
+
     // Encode to PNG bytes in memory
     let png_bytes = page.to_png()?;
     std::fs::write("page-0-300dpi.png", &png_bytes)?;
@@ -85,7 +93,7 @@ fn main() -> fop_pdf_renderer::Result<()> {
 
 ### Render all pages
 
-```rust
+```rust,no_run
 use fop_pdf_renderer::PdfRenderer;
 
 fn main() -> fop_pdf_renderer::Result<()> {
@@ -107,7 +115,7 @@ fn main() -> fop_pdf_renderer::Result<()> {
 
 ### Working with RasterPage directly
 
-```rust
+```rust,no_run
 use fop_pdf_renderer::{PdfRenderer, RasterPage};
 
 fn main() -> fop_pdf_renderer::Result<()> {
@@ -129,9 +137,32 @@ fn main() -> fop_pdf_renderer::Result<()> {
 }
 ```
 
+### Strict mode and limits
+
+By default a page with unsupported content is rendered as far as possible. To verify a PDF, use strict mode: `Ok` then means that everything was interpreted.
+
+```rust,no_run
+use fop_pdf_renderer::{Limits, PdfRenderer, RenderOptions};
+
+fn verify(pdf: &[u8]) -> fop_pdf_renderer::Result<()> {
+    let options = RenderOptions {
+        strict: true,
+        limits: Limits {
+            max_page_pixels: 20_000_000,
+            ..Limits::default()
+        },
+    };
+    let renderer = PdfRenderer::from_bytes_with_options(pdf, options)?;
+    for page in 0..renderer.page_count() {
+        renderer.render_page(page, 72.0)?;
+    }
+    Ok(())
+}
+```
+
 ### Error handling
 
-```rust
+```rust,no_run
 use fop_pdf_renderer::{PdfRenderer, PdfRenderError};
 
 fn render(path: &str) -> fop_pdf_renderer::Result<()> {
@@ -139,9 +170,7 @@ fn render(path: &str) -> fop_pdf_renderer::Result<()> {
 
     match PdfRenderer::from_bytes(&data) {
         Err(PdfRenderError::Parse(msg)) => eprintln!("Bad PDF structure: {}", msg),
-        Err(PdfRenderError::PageNotFound(idx, total)) => {
-            eprintln!("Page {} requested but document has {} pages", idx, total)
-        }
+        Err(PdfRenderError::Encrypted) => eprintln!("Encrypted: cannot be read"),
         Err(e) => eprintln!("Rendering error: {}", e),
         Ok(renderer) => {
             println!("Loaded {} pages", renderer.page_count());
@@ -171,13 +200,14 @@ cargo build --release -p fop-pdf-renderer
 
 ### Synopsis
 
-```
+```text
 fop-render-pdf <input.pdf> <output.png> [OPTIONS]
 
 Options:
   --page N     Page to render (0-indexed, default: 0)
   --dpi N      Output resolution in DPI (default: 150)
   --all        Render all pages (output must contain %d, e.g. page-%d.png)
+  --strict     Fail if anything in the PDF cannot be interpreted
 ```
 
 ### Examples
@@ -196,7 +226,7 @@ fop-render-pdf document.pdf page-%d.png --all
 fop-render-pdf document.pdf page-%d.png --all --dpi 72
 ```
 
-The tool prints progress to stderr and exits with status 1 on error. Two cases give status 0 all the same: a missing argument, and an encrypted input file.
+The tool prints progress and warnings to stderr. It exits with status 1 on error and 2 for invalid arguments. Without `--strict`, unsupported content is only a warning.
 
 ## Public API Summary
 
@@ -204,17 +234,20 @@ The tool prints progress to stderr and exits with status 1 on error. Two cases g
 |---|---|
 | `PdfRenderer` | High-level entry point — parse and render PDF documents |
 | `PdfRenderer::from_bytes(data)` | Parse a PDF from a `&[u8]` slice |
+| `PdfRenderer::from_bytes_with_options(data, options)` | Parse with `RenderOptions`: strict mode and `Limits` |
+| `PdfRenderer::diagnostics()` | Problems found in the document structure |
 | `PdfRenderer::page_count()` | Return the number of pages |
 | `PdfRenderer::render_page(idx, dpi)` | Render one page to a `RasterPage` |
 | `PdfRenderer::save_as_png(idx, path, dpi)` | Render and write a PNG file |
 | `PdfRenderer::render_all_pages(dpi)` | Render every page, return `Vec<Vec<u8>>` (PNG bytes) |
-| `PdfRenderer::extract_text(page_index)` | Extract text content from a page by decoding ToUnicode CMaps; returns `Result<String>` |
-| `PdfRenderer::extract_all_text()` | Extract text from all pages, separated by blank lines; returns `Result<String>` |
-| `PdfRenderer::extract_xmp_metadata()` | Return the XMP metadata of the document as `Option<String>` |
-| `RasterPage` | Rasterized page: `width`, `height`, `pixels` (RGBA) |
+| `PdfRenderer::extract_text(page_index)` | Extract text content from a page; returns `Result<String>` |
+| `PdfRenderer::extract_all_text()` | Extract text from all pages; returns one `Result<String>`, pages separated by an empty line |
+| `PdfRenderer::extract_text_with_diagnostics(page_index)` | Like `extract_text`, with the `Diagnostic`s |
+| `RasterPage` | Rasterized page: `width`, `height`, `pixels` (RGBA), `diagnostics` |
 | `RasterPage::to_png()` | Encode pixels as PNG, returning `Vec<u8>` |
 | `RasterPage::save_png(path)` | Encode and write PNG to a file path |
-| `PdfRenderError` | Structured error enum (`Parse`, `Unsupported`, `PageNotFound`, `Font`, `Image`, `Io`, `Decompress`) |
+| `PdfRenderError` | Structured error enum; `Encrypted`, `LimitExceeded`, `Unsupported`, `Incomplete` (strict mode) and others |
+| `Diagnostic`, `DiagnosticKind` | Something that is missing from, or approximated in, the result |
 | `Result<T>` | Type alias for `std::result::Result<T, PdfRenderError>` |
 
 ## Feature Flags
@@ -223,32 +256,26 @@ This crate currently has no optional Cargo feature flags. All capabilities are e
 
 ## Architecture
 
-The `fop-pdf-renderer` crate is a standalone component within the FOP workspace, with no internal dependencies on `fop-types`, `fop-core`, or `fop-layout`. It can be used on its own.
-
-The crate has 8,481 lines in 12 Rust source files (6,596 lines of code).
+The `fop-pdf-renderer` crate can be used without the rest of FOP. Of its crates, it needs only `fop-types`, for the metrics of the standard fonts.
 
 Key internal modules:
 
 | Module | Responsibility |
 |---|---|
-| `parser` | PDF cross-reference table/stream parsing, object resolution, stream decompression |
-| `content` | Content stream tokenization and operator interpretation |
-| `graphics` | Graphics state (colors, transformation matrix, clipping) |
-| `font` | TrueType font extraction, CMap decoding, composite font support |
-| `glyph` | Glyph outlines and substitutes for the 14 standard fonts |
-| `image` | Decoding of image XObjects |
-| `text`, `text_extract` | Text state and text extraction |
-| `rasterizer` | Page rasterization via tiny-skia (paths, fills, strokes, images) |
-
-The root module holds `PdfRenderer`, which runs parse → render → encode.
+| `parser` | Objects, cross-reference tables and streams, page tree |
+| `filters` | Stream filters and predictors |
+| `content` | Content stream tokenizer and interpreter |
+| `font` | Widths, encodings, CMaps, embedded font programs |
+| `rasterizer` | Drawing via tiny-skia |
+| `text_extract` | Text extraction |
+| `diagnostics`, `limits` | Reporting of incomplete results, resource limits |
 
 ## Integration with fop-render
 
-`fop-pdf-renderer` is designed to work alongside `fop-render`, the XSL-FO to PDF backend in the [fop](https://github.com/cool-japan/fop) workspace. A typical verification workflow is:
+`fop-pdf-renderer` was written to check the output of `fop-render`, the PDF backend of [COOLJAPAN FOP](https://github.com/cool-japan/fop). With the option `--render-verify`, the `fop` command reads and rasterizes its own PDF file. A program can do the same and keep the image:
 
-```rust
+```rust,no_run
 fn verify_pdf(pdf_bytes: &[u8]) -> fop_pdf_renderer::Result<()> {
-    // Render the generated PDF back to an image for visual inspection
     let renderer = fop_pdf_renderer::PdfRenderer::from_bytes(pdf_bytes)?;
     let image = renderer.render_page(0, 150.0)?;
     image.save_png("verification.png")?;
@@ -259,8 +286,6 @@ fn verify_pdf(pdf_bytes: &[u8]) -> fop_pdf_renderer::Result<()> {
 
 ## Testing
 
-The crate includes a comprehensive test suite with **278 tests**:
-
 ```bash
 # Run all tests
 cargo nextest run -p fop-pdf-renderer --all-features
@@ -269,33 +294,14 @@ cargo nextest run -p fop-pdf-renderer --all-features
 cargo test -p fop-pdf-renderer --all-features
 ```
 
-Tests cover PDF parsing, cross-reference resolution, content stream interpretation, stream filter decoding, font handling, rasterization correctness, and end-to-end render-to-PNG pipelines.
+The integration tests build small PDF files and check glyph positions, pixels and extracted text. `tests/robustness.rs` has the malformed files that once crashed or hung the renderer. The fuzz targets are in `fuzz/` at the top of the repository; `fuzz/run.sh` builds and runs them.
 
 ## Dependencies
 
-| Crate | Purpose |
-|---|---|
-| `thiserror` 2.0 | Derive-based error type definitions |
-| `log` 0.4 | Structured logging facade |
-| `oxiarc-deflate` 0.4.2 | FlateDecode (zlib/deflate) stream decompression |
-| `ttf-parser` 0.25 | TrueType/OpenType font outline parsing |
-| `oxiarc-png` 0.4.2 | PNG encoding (used under the name `png`) |
-| `jpeg-decoder` 0.3 | DCT/JPEG image decoding |
-| `tiny-skia` 0.12 | Software 2D rasterizer (paths, fills, strokes, anti-aliasing) |
-
-All dependencies are pure Rust with no C or Fortran build dependencies.
-
-## Related Crates
-
-| Crate | Description |
-|---|---|
-| [`fop-types`](https://crates.io/crates/fop-types) | Core types (lengths, colors, geometry, font metrics) |
-| [`fop-core`](https://crates.io/crates/fop-core) | XSL-FO XML parser and document model |
-| [`fop-layout`](https://crates.io/crates/fop-layout) | Page layout engine (area tree, pagination, breaking) |
-| [`fop-render`](https://crates.io/crates/fop-render) | Output as PDF, SVG, PostScript, PNG/JPEG, and text |
-| [`fop-cli`](https://crates.io/crates/fop-cli) | Command-line interface for the FOP pipeline |
-| [`fop-wasm`](https://www.npmjs.com/package/@cooljapan/fop) | WebAssembly bindings (npm package `@cooljapan/fop`) |
-| [`fop-python`](https://pypi.org/project/fop2/) | Python bindings (PyPI package `fop2`) |
+All dependencies are Rust crates without C code: `oxiarc-deflate`, `oxiarc-png`
+and `oxiarc-jpeg` for compressed data, `read-fonts` for fonts and `tiny-skia` for
+drawing. The metrics of the standard 14 fonts come from `fop-types`, which FOP
+also uses for layout.
 
 ## License
 
@@ -303,4 +309,4 @@ Copyright 2024-2026 COOLJAPAN OU (Team KitaSan)
 
 Licensed under the [Apache License, Version 2.0](https://github.com/cool-japan/fop/blob/master/LICENSE).
 
-Unless required by applicable law or agreed to in writing, software distributed under the License is distributed on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for the specific language governing permissions and limitations under the License.
+See also [NOTICE](NOTICE).

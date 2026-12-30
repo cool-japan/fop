@@ -1,0 +1,4 @@
+service-agreement.fo
+  source: written for this corpus by the FOP project; the text is no model for a contract, and the parties are invented
+  licence: Apache-2.0, as the rest of the repository
+  kind: written

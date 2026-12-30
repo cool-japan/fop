@@ -1,0 +1,95 @@
+summary = "Text beside floats to the line where they end, with page breaks in between (block-18, inline-v10)."
+
+[[check]]
+kind = "page-count"
+expect = 3
+derivation = """
+A page has 84 / 12 = 7 lines. A line of 180pt has 30 characters and so 7 words of 3 with
+their spaces, one of 120pt has 20 and so 5. Page 1: 5 lines of a and 2 of b. Page 2: 2 of b
+and 3 of c; the float in d needs 3 lines and there are 2. Page 3: 4 of d, 1 of e, the
+second line of its float, f."""
+
+[[check]]
+kind = "anchor"
+word = "one"
+left = 50
+baseline = 58.36
+derivation = "Top 50, Courier 10pt in a 12pt line: +8.36."
+
+[[check]]
+kind = "anchor"
+word = "a01"
+left = 110
+baseline = 58.36
+derivation = "Beside the float of 60pt."
+
+[[check]]
+kind = "same-line"
+expect = "three a11 a12 a13 a14 a15"
+derivation = "Five words beside the third line of the float."
+
+[[check]]
+kind = "same-line"
+expect = "a16 a17 a18 a19 a20 a21 a22"
+derivation = "The float ends at 86, where the fourth line begins."
+
+[[check]]
+kind = "anchor"
+word = "a16"
+left = 50
+baseline = 94.36
+derivation = "The fourth line, 50 + 36 + 8.36."
+
+[[check]]
+kind = "anchor"
+word = "four"
+left = 170
+baseline = 118.36
+derivation = "The sixth line. The float ends at the right edge: 230 - 60."
+
+[[check]]
+kind = "same-line"
+expect = "b06 b07 b08 b09 b10 five"
+derivation = "The last line of the page, five words and the end of the float."
+
+[[check]]
+kind = "words"
+page = 2
+expect = "b11 b12 b13 b14 b15 b16 b17 b18 b19 b20 c01 c02 c03 c04 c05 c06 c07 c08 c09 c10 c11 c12 c13 c14 c15 c16 c17 c18 c19 c20 c21"
+derivation = "Whole lines after the break. The paragraph with the next float is not begun."
+
+[[check]]
+kind = "same-line"
+page = 2
+expect = "b11 b12 b13 b14 b15 b16 b17"
+derivation = "No float is on this page."
+
+[[check]]
+kind = "anchor"
+page = 3
+word = "d01"
+left = 110
+baseline = 58.36
+derivation = "The first line of page 3, beside the float that has gone there with it."
+
+[[check]]
+kind = "same-line"
+page = 3
+expect = "d16 d17 d18 d19 d20"
+derivation = "The fourth line is below the float."
+
+[[check]]
+kind = "anchor"
+page = 3
+word = "nine"
+left = 170
+baseline = 106.36
+derivation = "The outer edge of an odd page is the right one: 230 - 60. The fifth line, 50 + 48 + 8.36."
+
+[[check]]
+kind = "anchor"
+page = 3
+word = "f01"
+left = 50
+baseline = 130.36
+derivation = "Below the two lines of the float: 50 + 72 + 8.36."

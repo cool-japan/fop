@@ -1,0 +1,74 @@
+summary = "First lines with properties of their own, and the lines after them (XSL-FO 1.1, 6.6.4)"
+
+[[check]]
+kind = "same-line"
+expect = "alpha beta"
+derivation = "A letter is 0.6 em wide, 9pt in this line: 10 letters are 90pt of the 100pt, and with gamma they are 144pt."
+
+[[check]]
+kind = "same-line"
+expect = "gamma delta"
+derivation = "6pt each here: 11 letters are 66pt, and 19 with epsilon 114pt."
+
+[[check]]
+kind = "style"
+word = "beta"
+font = "Courier"
+size = 15
+colour = "#cc0000"
+derivation = "The properties of the set."
+
+[[check]]
+kind = "style"
+word = "gamma"
+font = "Courier-Bold"
+size = 10
+colour = "#000000"
+derivation = "The object is in the second line, without them."
+
+[[check]]
+kind = "anchor"
+word = "beta"
+left = 74
+baseline = 31.505
+derivation = "20 + 6 letters of 9pt. The half-leading of the block is (12 - 7.86) / 2 = 2.07, and the letters reach 0.629 x 15 = 9.435 above the baseline: 20 + 2.07 + 9.435."
+
+[[check]]
+kind = "anchor"
+word = "delta"
+left = 56
+baseline = 44.29
+derivation = "6 letters of 6pt. The first line is 0.786 x 15 + 2 x 2.07 = 15.93 high, and the baseline of the next one 8.36 below its top: 20 + 15.93 + 8.36."
+
+[[check]]
+kind = "anchor"
+word = "epsilon"
+left = 20
+baseline = 56.29
+derivation = "12pt lower."
+
+[[check]]
+kind = "fill"
+colour = "#ffee88"
+area = [20, 22.07, 110, 33.86]
+derivation = "The object around the first line has the height of its font, 0.786 x 15 = 11.79, and is as wide as the 10 letters."
+
+[[check]]
+kind = "same-line"
+expect = "one two three"
+derivation = "13 letters of 6pt with 1pt after each are 91pt, and with four they are 126pt."
+
+[[check]]
+kind = "style"
+word = "three"
+font = "Courier-Bold"
+size = 10
+colour = "#0000cc"
+derivation = "The object in the line keeps its own colour."
+
+[[check]]
+kind = "anchor"
+word = "four"
+left = 20
+baseline = 90.29
+derivation = "The first block ends at 20 + 15.93 + 24 = 59.93. After 10pt of space and a line of 12pt: 81.93 + 8.36."

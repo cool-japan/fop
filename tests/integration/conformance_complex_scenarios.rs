@@ -649,24 +649,30 @@ fn conformance_ps_font_encoding() {
     assert!(!bytes.is_empty());
 
     let ps_str = String::from_utf8_lossy(&bytes);
-    // Setup section with font re-encoding
+    // The encoding is in the setup section, and each page re-encodes the fonts that it
+    // names in %%PageResources, as they are not known before. ISOLatin1Encoding, which
+    // this test wanted before, has no euro sign, dashes or quotation marks
+    // (PostScript Language Reference, appendix E.5).
+    let (_, setup) = ps_str
+        .split_once("%%BeginSetup")
+        .expect("PS should have a %%BeginSetup section");
+    let (setup, _) = setup
+        .split_once("%%EndSetup")
+        .expect("PS should have an %%EndSetup section");
     assert!(
-        ps_str.contains("ISOLatin1Encoding"),
-        "PS should define ISOLatin1 font encoding in setup"
+        setup.contains("/Euro") && setup.contains("/emdash"),
+        "{setup}"
     );
-    assert!(
-        ps_str.contains("%%BeginSetup"),
-        "PS should have %%BeginSetup section"
-    );
-    assert!(
-        ps_str.contains("%%EndSetup"),
-        "PS should have %%EndSetup section"
-    );
-    // Bold font should be referenced
-    assert!(
-        ps_str.contains("Helvetica-Bold") || ps_str.contains("Helvetica"),
-        "PS should reference Helvetica font family"
-    );
+    let (_, page) = ps_str
+        .split_once("%%BeginPageSetup")
+        .expect("PS should have a %%BeginPageSetup section");
+    let (page, _) = page
+        .split_once("%%EndPageSetup")
+        .expect("PS should have an %%EndPageSetup section");
+    for face in ["Times-Bold", "Times-Italic", "Times-BoldItalic"] {
+        let encoded = format!("/{face}-FopWinAnsi /{face} FopWinAnsi RE");
+        assert!(page.contains(&encoded), "{encoded} is missing: {page}");
+    }
 }
 
 #[test]

@@ -1,0 +1,13 @@
+summary = "Text split over several XML events is one run of characters."
+
+[[check]]
+kind = "same-line"
+expect = "one two <three> fourfive six"
+derivation = """
+A comment and a processing instruction contribute no characters, so "fourfive" is one
+word."""
+
+[[check]]
+kind = "words"
+expect = "one two <three> fourfive six"
+derivation = "Nothing else is painted."

@@ -1,0 +1,94 @@
+summary = "Sections of equal span: columns of equal height before a heading over both of them (XSL-FO 1.1, 6.4.14 and 7.21.4)."
+
+[[check]]
+kind = "page-count"
+expect = 2
+derivation = """
+The body has room for 12 lines of 12pt. Page 1: two headings, three lines of columns, the
+footnote, and six lines of columns with b01 to b12. The rest is on page 2."""
+
+[[check]]
+kind = "anchor"
+word = "h01"
+left = 50
+baseline = 58.36
+derivation = """
+The first line: Courier 10pt in a 12pt line, 50 + 8.36."""
+
+[[check]]
+kind = "words"
+expect = "a01 a02 a03"
+within = [50, 62, 150, 98]
+derivation = """
+The columns are (220 - 20) / 2 = 100pt wide. Five lines are three and two."""
+
+[[check]]
+kind = "words"
+expect = "a04 a05"
+within = [170, 62, 270, 98]
+derivation = """
+The second column begins at 50 + 100 + 20."""
+
+[[check]]
+kind = "anchor"
+word = "a04"
+left = 170
+baseline = 70.36
+derivation = """
+At the top of its section, below the heading: 50 + 12 + 8.36."""
+
+[[check]]
+kind = "anchor"
+word = "h02"
+left = 50
+baseline = 106.36
+derivation = """
+Below the longer column: 50 + 12 + 36 + 8.36."""
+
+[[check]]
+kind = "words"
+expect = "b01 b02 b03 b04 b05 b06"
+within = [50, 110, 150, 182]
+derivation = """
+What is left of the page is filled: 144 - 60 - 12 = 72 is room for six lines."""
+
+[[check]]
+kind = "words"
+expect = "b07 b08 b09 b10 b11 b12"
+within = [170, 110, 270, 182]
+derivation = """
+The second column begins below the heading as well."""
+
+[[check]]
+kind = "anchor"
+word = "b07"
+left = 170
+baseline = 118.36
+derivation = """
+50 + 12 + 36 + 12 + 8.36."""
+
+[[check]]
+kind = "anchor"
+word = "n01"
+left = 50
+baseline = 190.36
+derivation = """
+The last line of the body, below both columns: 194 - 12 + 8.36."""
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "b15"
+left = 170
+baseline = 58.36
+derivation = """
+Four lines before the last heading are two and two."""
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "h03"
+left = 50
+baseline = 82.36
+derivation = """
+Below two lines: 50 + 24 + 8.36."""

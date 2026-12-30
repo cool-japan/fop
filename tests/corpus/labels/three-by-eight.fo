@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Address labels, three across and eight down on A4. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Helvetica" font-size="9pt" line-height="11pt">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="labels" page-height="297mm" page-width="210mm" margin="0">
+      <fo:region-body margin="0"/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="labels">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:table table-layout="fixed" width="594pt">
+        <fo:table-column column-width="198pt" number-columns-repeated="3"/>
+        <fo:table-body>
+          <fo:table-row height="99pt" keep-together="always">
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label01</fo:block><fo:block>Street01</fo:block><fo:block>City01</fo:block></fo:table-cell>
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label02</fo:block><fo:block>Street02</fo:block><fo:block>City02</fo:block></fo:table-cell>
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label03</fo:block><fo:block>Street03</fo:block><fo:block>City03</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row height="99pt" keep-together="always">
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label04</fo:block><fo:block>Street04</fo:block><fo:block>City04</fo:block></fo:table-cell>
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label05</fo:block><fo:block>Street05</fo:block><fo:block>City05</fo:block></fo:table-cell>
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label06</fo:block><fo:block>Street06</fo:block><fo:block>City06</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row height="99pt" keep-together="always">
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label07</fo:block><fo:block>Street07</fo:block><fo:block>City07</fo:block></fo:table-cell>
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label08</fo:block><fo:block>Street08</fo:block><fo:block>City08</fo:block></fo:table-cell>
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label09</fo:block><fo:block>Street09</fo:block><fo:block>City09</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row height="99pt" keep-together="always">
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label10</fo:block><fo:block>Street10</fo:block><fo:block>City10</fo:block></fo:table-cell>
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label11</fo:block><fo:block>Street11</fo:block><fo:block>City11</fo:block></fo:table-cell>
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label12</fo:block><fo:block>Street12</fo:block><fo:block>City12</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row height="99pt" keep-together="always">
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label13</fo:block><fo:block>Street13</fo:block><fo:block>City13</fo:block></fo:table-cell>
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label14</fo:block><fo:block>Street14</fo:block><fo:block>City14</fo:block></fo:table-cell>
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label15</fo:block><fo:block>Street15</fo:block><fo:block>City15</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row height="99pt" keep-together="always">
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label16</fo:block><fo:block>Street16</fo:block><fo:block>City16</fo:block></fo:table-cell>
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label17</fo:block><fo:block>Street17</fo:block><fo:block>City17</fo:block></fo:table-cell>
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label18</fo:block><fo:block>Street18</fo:block><fo:block>City18</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row height="99pt" keep-together="always">
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label19</fo:block><fo:block>Street19</fo:block><fo:block>City19</fo:block></fo:table-cell>
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label20</fo:block><fo:block>Street20</fo:block><fo:block>City20</fo:block></fo:table-cell>
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label21</fo:block><fo:block>Street21</fo:block><fo:block>City21</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row height="99pt" keep-together="always">
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label22</fo:block><fo:block>Street22</fo:block><fo:block>City22</fo:block></fo:table-cell>
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label23</fo:block><fo:block>Street23</fo:block><fo:block>City23</fo:block></fo:table-cell>
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label24</fo:block><fo:block>Street24</fo:block><fo:block>City24</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row height="99pt" keep-together="always">
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label25</fo:block><fo:block>Street25</fo:block><fo:block>City25</fo:block></fo:table-cell>
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label26</fo:block><fo:block>Street26</fo:block><fo:block>City26</fo:block></fo:table-cell>
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label27</fo:block><fo:block>Street27</fo:block><fo:block>City27</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row height="99pt" keep-together="always">
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label28</fo:block><fo:block>Street28</fo:block><fo:block>City28</fo:block></fo:table-cell>
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label29</fo:block><fo:block>Street29</fo:block><fo:block>City29</fo:block></fo:table-cell>
+            <fo:table-cell display-align="center" padding="0pt 14pt"><fo:block font-weight="bold" wrap-option="no-wrap" overflow="hidden">Label30</fo:block><fo:block>Street30</fo:block><fo:block>City30</fo:block></fo:table-cell>
+          </fo:table-row>
+        </fo:table-body>
+      </fo:table>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

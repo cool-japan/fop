@@ -1,0 +1,60 @@
+summary = "fo:marker and fo:retrieve-marker (XSL-FO 1.1, 6.13.5 and 6.13.6)."
+
+[[check]]
+kind = "page-count"
+expect = 5
+derivation = "Three breaks in the first page sequence, and one page of the second."
+
+[[check]]
+kind = "words"
+page = 1
+expect = "fs One fi One ls One le One begins pg One sq One dc One"
+derivation = """
+Section One begins here. No section ends here, so that the last one on the page stands for it."""
+
+[[check]]
+kind = "words"
+page = 2
+expect = "fs Two fi One ls Three le Two ends whole begins pg Two sq Two dc Two"
+derivation = """
+One goes on and ends, Two begins and ends, Three begins. The boundary counts only if there is nothing on the page."""
+
+[[check]]
+kind = "words"
+page = 3
+expect = "fs Three fi Three ls Three le Three ends pg Three sq Three dc Three"
+derivation = """
+No section begins here, so that the one that goes on is taken. It ends here."""
+
+[[check]]
+kind = "words"
+page = 4
+expect = "fs Three fi Three ls Three le Three plain pg sq Three dc Three"
+derivation = """
+No section has an area here. Three is carried on, but not across the boundary of a page."""
+
+[[check]]
+kind = "words"
+page = 5
+expect = "fs fi ls le other pg sq dc Three"
+derivation = """
+Another page sequence: page-sequence is the initial value of retrieve-boundary, and only document reaches back."""
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "Two"
+nth = 1
+left = 20.56
+baseline = 18.56
+derivation = """
+Top of the region 10, and 8.555 to the baseline. The label is f, s and a space: 2.78 + 5 +
+2.78 = 10.56 after the margin of 10; the retrieved text follows it."""
+
+[[check]]
+kind = "anchor"
+page = 4
+word = "dc"
+left = 10
+baseline = 162.56
+derivation = "Third line in the region that begins at 180 - 10 - 40 = 130: 130 + 24 + 8.555."

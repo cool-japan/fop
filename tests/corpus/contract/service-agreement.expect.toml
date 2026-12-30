@@ -1,0 +1,208 @@
+summary = "A contract with numbered clauses in nested lists, a footnote, and places for signatures."
+
+[[check]]
+kind = "page-count"
+expect = 2
+derivation = """
+The body is 841.89 - 72 - 72 = 697.89pt high, and 672.89 above the footnote (11) and its
+separator (14). The title and two lines need 62. A heading needs 28 with its space, a clause 4
+and 14 for each line, a letter 2 and 14. Clause 1: 28 + 32 + 66 + 18 = 144; 2: 28 + 46 + 32 = 106;
+3: 28 + 96 = 124; 4: 28 + 64 + 32 = 124; 5 without 5.3: 92. That is 652, and 5.3 with another 32
+goes to page 2, where 180 are used before the signatures."""
+
+[[check]]
+kind = "anchor"
+word = "Service"
+left = 233
+baseline = 85.73
+derivation = """
+Service Agreement is 129.28 wide in 16pt bold: 297.64 - 64.64. 16pt in 20:
+(20 + 0.466 x 16) / 2 = 13.73 below 72."""
+
+[[check]]
+kind = "anchor"
+word = "Between"
+left = 72
+baseline = 115.56
+derivation = "72 + 20 + 14 of space; 11pt in 14: (14 + 0.466 x 11) / 2 = 9.56."
+
+[[check]]
+kind = "anchor"
+word = "Services"
+left = 83
+baseline = 157.56
+derivation = """
+134 is the end of the lines above, and 14 the space. "1." and a blank are 11.0pt wide in bold type."""
+
+[[check]]
+kind = "style"
+word = "Services"
+font = "Times-Bold"
+size = 11
+derivation = "Set on the heading."
+
+[[check]]
+kind = "anchor"
+word = "1.1"
+left = 72
+baseline = 175.56
+derivation = "One line and 4 below the heading. A list begins at the margin."
+
+[[check]]
+kind = "offset"
+from = "1.1"
+to = "The"
+to_nth = 1
+dx = 36
+dy = 0
+derivation = "body-start() is provisional-distance-between-starts; both sides begin at the same height."
+
+[[check]]
+kind = "same-line"
+expect = "1.1 The Provider looks after the bicycles of the Customer. The work includes an inspection in"
+derivation = """
+The words are 395.6pt wide, and the next one does not fit in 451.28 - 36 = 415.28."""
+
+[[check]]
+kind = "offset"
+from = "1.1"
+to = "1.2"
+dx = 0
+dy = 32
+derivation = "Two lines of 14 and 4."
+
+[[check]]
+kind = "anchor"
+word = "(a)"
+nth = 1
+left = 108
+baseline = 223.56
+derivation = "1.2 begins at 198 and has one line; 2 more: 214 + 9.56. The inner list is in the body of the outer."
+
+[[check]]
+kind = "anchor"
+word = "inspection"
+nth = 2
+left = 132
+derivation = "108 + 24, the distance of the inner list."
+
+[[check]]
+kind = "same-line"
+expect = "(c) storage of the bicycles until they are collected, but not for more than four weeks."
+derivation = "355.0pt in 451.28 - 60."
+
+[[check]]
+kind = "words"
+within = [72, 744, 524, 770]
+expect = "1 The workshop is at 3 Mill Street. It is open from Monday to Friday."
+derivation = "The footnote is at the end of the body, on the page of its citation."
+
+[[check]]
+kind = "anchor"
+word = "Monday"
+baseline = 766.49
+derivation = "The body ends at 769.89; 9pt in 11: 7.60 below 758.89."
+
+[[check]]
+kind = "link"
+word = "2.1"
+nth = 2
+to_page = 1
+derivation = "Clause 5.2 refers to clause 2.1."
+
+[[check]]
+kind = "style"
+word = "2.1"
+nth = 2
+colour = "#003399"
+font = "Times-Roman"
+size = 11
+derivation = "Set on the link."
+
+[[check]]
+kind = "same-line"
+page = 1
+expect = "not met its duties under clause 2.1 on page 1 in spite of a reminder."
+derivation = "The second line of 5.2: the page of the clause is known."
+
+[[check]]
+kind = "anchor"
+word = "2026-017"
+right = 523.28
+baseline = 44.1
+derivation = "36 + (12 + 0.466 x 9) / 2 = 44.10, at the right margin 595.28 - 72."
+
+[[check]]
+kind = "words"
+within = [72, 790, 484, 806]
+expect = "Page 1 of 2 Initials"
+derivation = "The footer. The line for the initials is a rule."
+
+[[check]]
+kind = "inside"
+left = 72
+right = 523.28
+derivation = "The margins of 72."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "5.3"
+left = 72
+baseline = 81.56
+derivation = "The space before an item is left out at the beginning of a page (4.3.1)."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "Final"
+baseline = 123.56
+derivation = "Two lines and 14 of space: 72 + 42 + 9.56."
+
+[[check]]
+kind = "same-line"
+page = 2
+expect = "clause."
+derivation = "The last line of 6.1: 396.6 + 2.75 + 30.2 are more than 415.28."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "The"
+nth = 3
+left = 297.64
+baseline = 261.56
+derivation = """
+The table begins at 72 + 56 + 32 x 3 + 28 = 252, and its second column in the middle. Before it, the
+word is in 6.2 and 6.3."""
+
+[[check]]
+kind = "rule"
+page = 2
+orientation = "horizontal"
+at = 317.31
+from = 72
+to = 252
+width = 0.5
+derivation = """
+The leader is a rule on the baseline of its line (7.22.3: the lower edge of the rule is on the
+baseline): 252 + 14 + 42 + 9.56, less half of the thickness."""
+
+[[check]]
+kind = "offset"
+page = 2
+from = "Place,"
+from_nth = 1
+to = "Place,"
+to_nth = 2
+dx = 225.64
+dy = 0
+derivation = "Both columns have half of the width of 451.28."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "Place,"
+nth = 1
+baseline = 329.6
+derivation = "One line of 14 below the rule line, which begins at 308: 322 + 7.60."

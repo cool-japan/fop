@@ -1,0 +1,43 @@
+summary = """
+Table breaking with repeated header (XSL-FO 1.1, 6.7.6 and 7.28.18). User-reported
+defect: table rows."""
+
+[[check]]
+kind = "page-count"
+expect = 3
+derivation = """
+The body is 160pt high: one 12pt header line leaves room for floor(148 / 12) = 12 rows,
+so 12 + 12 + 6."""
+
+[[check]]
+kind = "words"
+page = 1
+expect = "KEY VALUE K01 V01 K02 V02 K03 V03 K04 V04 K05 V05 K06 V06 K07 V07 K08 V08 K09 V09 K10 V10 K11 V11 K12 V12"
+derivation = """
+The body is 160pt high: one 12pt header line leaves room for floor(148 / 12) = 12 rows,
+so 12 + 12 + 6."""
+
+[[check]]
+kind = "words"
+page = 2
+expect = "KEY VALUE K13 V13 K14 V14 K15 V15 K16 V16 K17 V17 K18 V18 K19 V19 K20 V20 K21 V21 K22 V22 K23 V23 K24 V24"
+derivation = """
+The body is 160pt high: one 12pt header line leaves room for floor(148 / 12) = 12 rows,
+so 12 + 12 + 6."""
+
+[[check]]
+kind = "words"
+page = 3
+expect = "KEY VALUE K25 V25 K26 V26 K27 V27 K28 V28 K29 V29 K30 V30"
+derivation = """
+The body is 160pt high: one 12pt header line leaves room for floor(148 / 12) = 12 rows,
+so 12 + 12 + 6."""
+
+[[check]]
+kind = "offset"
+page = 2
+from = "KEY"
+to = "K13"
+dx = 0
+dy = 12
+derivation = "The first row follows the repeated header."

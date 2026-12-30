@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
-description = "Core FO tree parsing and property system for Apache FOP"
+description = "XSL-FO parser, formatting object tree and properties for the fop XSL-FO processor"
 documentation = "https://docs.rs/fop-core"
 license.workspace = true
 repository.workspace = true
@@ -12,14 +12,12 @@ homepage.workspace = true
 categories = ["text-processing", "parser-implementations"]
 keywords = ["xsl-fo", "xml", "parser", "formatting-objects"]
 readme = "README.md"
+exclude = ["/TODO.md"]
+
+[lints]
+workspace = true
 
 [dependencies]
 fop-types = { workspace = true }
-quick-xml = { workspace = true }
-thiserror = { workspace = true }
-log = { workspace = true }
-
-[dev-dependencies]
-env_logger = { workspace = true }
-criterion = { workspace = true }
-
+oxixml-fo = { workspace = true }
+quick-xml = { workspace = true, features = ["encoding"] }

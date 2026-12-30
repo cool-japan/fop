@@ -1,274 +1,184 @@
-//! Error mapping from FopError to PyErr for Python
+//! The exceptions of the module
 
-use pyo3::exceptions::PyRuntimeError;
-use pyo3::PyErr;
+use fop::{Error, ErrorKind};
+use pyo3::exceptions::{PyOSError, PyRuntimeError, PyTimeoutError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyDict, PyTuple, PyType};
 
-/// Convert a FopError into a Python exception
-pub fn fop_error_to_py(err: fop_types::FopError) -> PyErr {
-    PyRuntimeError::new_err(err.to_string())
+/// The classes. All derive from the first one, and that from `RuntimeError`.
+struct Classes {
+    fop: Py<PyType>,
+    document: Py<PyType>,
+    stylesheet: Py<PyType>,
+    conformance: Py<PyType>,
+    stopped: Py<PyType>,
+    limit: Py<PyType>,
+    timeout: Py<PyType>,
+    cancelled: Py<PyType>,
+    option: Py<PyType>,
+    file: Py<PyType>,
 }
 
-// ============================================================================
-// Unit tests
-// ============================================================================
+/// Names of the attributes that every exception has, `None` if there is nothing to say
+const ATTRIBUTES: [&str; 5] = ["kind", "file", "line", "column", "code"];
 
-#[cfg(test)]
-mod tests {
-    use fop_types::FopError;
-    use pyo3::exceptions::{PyIOError, PyRuntimeError, PyValueError};
-    use pyo3::prelude::*;
-
-    // ------------------------------------------------------------------
-    // fop_error_to_py — currently maps all variants to PyRuntimeError.
-    // Tests verify the behaviour of the current implementation plus the
-    // Display strings that the Python exception message will carry.
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn test_fop_error_to_py_parse_error_is_runtime_error() {
-        use super::fop_error_to_py;
-        let err = FopError::ParseError("bad XML".to_string());
-        let py_err = fop_error_to_py(err);
-        Python::attach(|py| {
-            assert!(
-                py_err.is_instance_of::<PyRuntimeError>(py),
-                "ParseError must map to PyRuntimeError"
-            );
-        });
-    }
-
-    #[test]
-    fn test_fop_error_to_py_xml_error_is_runtime_error() {
-        use super::fop_error_to_py;
-        let err = FopError::XmlError("malformed".to_string());
-        let py_err = fop_error_to_py(err);
-        Python::attach(|py| {
-            assert!(py_err.is_instance_of::<PyRuntimeError>(py));
-        });
-    }
-
-    #[test]
-    fn test_fop_error_to_py_generic_error_is_runtime_error() {
-        use super::fop_error_to_py;
-        let err = FopError::Generic("generic failure".to_string());
-        let py_err = fop_error_to_py(err);
-        Python::attach(|py| {
-            assert!(py_err.is_instance_of::<PyRuntimeError>(py));
-        });
-    }
-
-    #[test]
-    fn test_fop_error_to_py_io_error_is_runtime_error() {
-        use super::fop_error_to_py;
-        let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "file not found");
-        let err = FopError::IoError(io_err);
-        let py_err = fop_error_to_py(err);
-        Python::attach(|py| {
-            assert!(py_err.is_instance_of::<PyRuntimeError>(py));
-        });
-    }
-
-    #[test]
-    fn test_fop_error_to_py_unknown_property_is_runtime_error() {
-        use super::fop_error_to_py;
-        let err = FopError::UnknownProperty("color-bleh".to_string());
-        let py_err = fop_error_to_py(err);
-        Python::attach(|py| {
-            assert!(py_err.is_instance_of::<PyRuntimeError>(py));
-        });
-    }
-
-    #[test]
-    fn test_fop_error_to_py_invalid_element_is_runtime_error() {
-        use super::fop_error_to_py;
-        let err = FopError::InvalidElement("fo:bogus".to_string());
-        let py_err = fop_error_to_py(err);
-        Python::attach(|py| {
-            assert!(py_err.is_instance_of::<PyRuntimeError>(py));
-        });
-    }
-
-    #[test]
-    fn test_fop_error_to_py_invalid_nesting_is_runtime_error() {
-        use super::fop_error_to_py;
-        let err = FopError::InvalidNesting {
-            parent: "fo:inline".to_string(),
-            child: "fo:block".to_string(),
+fn classes(py: Python<'_>) -> PyResult<&'static Classes> {
+    static CLASSES: PyOnceLock<Classes> = PyOnceLock::new();
+    CLASSES.get_or_try_init(py, || {
+        let new = |name: &str, doc: &str, bases: &[&Bound<'_, PyType>]| {
+            let members = PyDict::new(py);
+            members.set_item("__module__", "fop")?;
+            members.set_item("__doc__", doc)?;
+            for name in ATTRIBUTES {
+                members.set_item(name, py.None())?;
+            }
+            let bases = PyTuple::new(py, bases)?;
+            let class = py.get_type::<PyType>().call1((name, bases, members))?;
+            PyResult::Ok(class.cast_into::<PyType>()?.unbind())
         };
-        let py_err = fop_error_to_py(err);
-        Python::attach(|py| {
-            assert!(py_err.is_instance_of::<PyRuntimeError>(py));
-        });
+        let fop = new(
+            "FopError",
+            "A document cannot be converted; the base of all exceptions of this module",
+            &[&py.get_type::<PyRuntimeError>()],
+        )?;
+        let base = fop.bind(py);
+        let stopped = new(
+            "StoppedError",
+            "The conversion was stopped, by an event or for the reason in the derived class",
+            &[base],
+        )?;
+        let stop = stopped.bind(py);
+        Ok(Classes {
+            document: new(
+                "DocumentError",
+                "The document is not well-formed XML or not XSL-FO",
+                &[base],
+            )?,
+            stylesheet: new(
+                "StylesheetError",
+                "The stylesheet has an error, or ended the transformation itself",
+                &[base],
+            )?,
+            conformance: new(
+                "ConformanceError",
+                "The document cannot conform to PDF/A or PDF/UA",
+                &[base],
+            )?,
+            limit: new(
+                "LimitError",
+                "The document needs more of something than the limits allow",
+                &[stop],
+            )?,
+            timeout: new(
+                "TimeoutExceeded",
+                "The time for the conversion was over",
+                &[stop, &py.get_type::<PyTimeoutError>()],
+            )?,
+            cancelled: new(
+                "CancelledError",
+                "Somebody has called CancelToken.cancel()",
+                &[stop],
+            )?,
+            option: new(
+                "OptionError",
+                "An option or the configuration file has a wrong value",
+                &[base, &py.get_type::<PyValueError>()],
+            )?,
+            file: new(
+                "FileError",
+                "A file cannot be read or written",
+                &[base, &py.get_type::<PyOSError>()],
+            )?,
+            fop: fop.clone_ref(py),
+            stopped: stopped.clone_ref(py),
+        })
+    })
+}
+
+/// Adds the classes to the module.
+pub(crate) fn add_to(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    let all = classes(module.py())?;
+    for (name, class) in [
+        ("FopError", &all.fop),
+        ("DocumentError", &all.document),
+        ("StylesheetError", &all.stylesheet),
+        ("ConformanceError", &all.conformance),
+        ("StoppedError", &all.stopped),
+        ("LimitError", &all.limit),
+        ("TimeoutExceeded", &all.timeout),
+        ("CancelledError", &all.cancelled),
+        ("OptionError", &all.option),
+        ("FileError", &all.file),
+    ] {
+        module.add(name, class)?;
     }
+    Ok(())
+}
 
-    // ------------------------------------------------------------------
-    // Verify message preservation through FopError → PyErr
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn test_fop_error_to_py_preserves_parse_error_message() {
-        use super::fop_error_to_py;
-        let err = FopError::ParseError("unexpected token".to_string());
-        let display_str = err.to_string();
-        let err2 = FopError::ParseError("unexpected token".to_string());
-        let py_err = fop_error_to_py(err2);
-        // The PyErr message is the FopError Display string
-        let py_msg = py_err.to_string();
-        assert!(
-            py_msg.contains("unexpected token"),
-            "PyErr message must contain the FopError message, got: {}",
-            py_msg
-        );
-        // Confirm Display string also contains it
-        assert!(display_str.contains("unexpected token"));
+/// Makes the exception for an error.
+pub fn to_python(py: Python<'_>, error: &Error) -> PyErr {
+    match raise(py, error) {
+        Ok(raised) | Err(raised) => raised,
     }
+}
 
-    #[test]
-    fn test_fop_error_to_py_preserves_xml_error_message() {
-        use super::fop_error_to_py;
-        let err = FopError::XmlError("malformed XML".to_string());
-        let expected = err.to_string();
-        let err2 = FopError::XmlError("malformed XML".to_string());
-        let py_err = fop_error_to_py(err2);
-        let py_msg = py_err.to_string();
-        assert!(
-            py_msg.contains("malformed XML"),
-            "PyErr must carry xml error message, got: {}",
-            py_msg
-        );
-        assert!(expected.contains("malformed XML"));
-    }
+fn raise(py: Python<'_>, error: &Error) -> PyResult<PyErr> {
+    let all = classes(py)?;
+    let class = match error.kind() {
+        ErrorKind::Options => &all.option,
+        ErrorKind::Io => &all.file,
+        ErrorKind::Document => &all.document,
+        ErrorKind::Stylesheet => &all.stylesheet,
+        ErrorKind::Conformance => &all.conformance,
+        ErrorKind::Limit => &all.limit,
+        ErrorKind::Timeout => &all.timeout,
+        ErrorKind::Cancelled => &all.cancelled,
+        ErrorKind::Event => &all.stopped,
+        _ => &all.fop,
+    };
+    let advice = match error.code() {
+        Some(Error::EXTERNAL_ENTITY) => {
+            "; to allow it, give the Engine the directory in allow, a resolver or catalogs"
+        }
+        Some("stylesheet-memory") => "; the limit max_stylesheet_memory sets another maximum",
+        Some(Error::FONT_MISSING) => {
+            "; to give a font, use fonts, font_dirs or system_fonts=True of the Engine"
+        }
+        _ => "",
+    };
+    let message = format!("{}{advice}", error.explain());
+    let raised = class.bind(py).call1((message,))?;
+    raised.setattr("kind", error.kind().name())?;
+    raised.setattr("file", error.file())?;
+    raised.setattr("line", error.location().map(|place| place.line))?;
+    raised.setattr("column", error.location().map(|place| place.column))?;
+    raised.setattr("code", error.code())?;
+    Ok(PyErr::from_value(raised))
+}
 
-    #[test]
-    fn test_fop_error_to_py_preserves_generic_message() {
-        use super::fop_error_to_py;
-        let err = FopError::Generic("custom generic msg".to_string());
-        let py_err = fop_error_to_py(err);
-        let py_msg = py_err.to_string();
-        assert!(
-            py_msg.contains("custom generic msg"),
-            "PyErr must carry generic message, got: {}",
-            py_msg
-        );
-    }
-
-    #[test]
-    fn test_fop_error_to_py_preserves_io_error_message() {
-        use super::fop_error_to_py;
-        let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "file not found");
-        let err = FopError::IoError(io_err);
-        let py_err = fop_error_to_py(err);
-        let py_msg = py_err.to_string();
-        assert!(
-            py_msg.contains("file not found"),
-            "PyErr must carry io error message, got: {}",
-            py_msg
-        );
-    }
-
-    // ------------------------------------------------------------------
-    // FopError Display — verify the strings that Python sees
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn test_fop_error_display_parse_error() {
-        let err = FopError::ParseError("display check".to_string());
-        let s = err.to_string();
-        assert!(
-            s.contains("display check"),
-            "ParseError Display must contain message, got: {}",
-            s
-        );
-        assert!(
-            s.contains("Parse error"),
-            "Must say 'Parse error', got: {}",
-            s
-        );
-    }
-
-    #[test]
-    fn test_fop_error_display_io_error() {
-        let io_err = std::io::Error::new(std::io::ErrorKind::NotFound, "not found");
-        let err = FopError::IoError(io_err);
-        let s = err.to_string();
-        assert!(
-            s.contains("not found"),
-            "IoError Display must contain message, got: {}",
-            s
-        );
-        assert!(s.contains("I/O error"), "Must say 'I/O error', got: {}", s);
-    }
-
-    #[test]
-    fn test_fop_error_display_xml_error_with_location() {
-        use fop_types::Location;
-        let err = FopError::XmlErrorWithLocation {
-            message: "close tag missing".to_string(),
-            location: Location::new(10, 5),
-            suggestion: None,
+fn simple(py: Python<'_>, kind: ErrorKind, message: String) -> PyErr {
+    let make = || {
+        let all = classes(py)?;
+        let class = match kind {
+            ErrorKind::Io => &all.file,
+            _ => &all.option,
         };
-        let s = err.to_string();
-        assert!(
-            s.contains("close tag missing"),
-            "Must contain message, got: {}",
-            s
-        );
-        assert!(s.contains("10"), "Must contain line number, got: {}", s);
+        let raised = class.bind(py).call1((message,))?;
+        raised.setattr("kind", kind.name())?;
+        PyResult::Ok(PyErr::from_value(raised))
+    };
+    match make() {
+        Ok(raised) | Err(raised) => raised,
     }
+}
 
-    #[test]
-    fn test_fop_error_display_invalid_nesting() {
-        let err = FopError::InvalidNesting {
-            parent: "fo:block".to_string(),
-            child: "fo:table".to_string(),
-        };
-        let s = err.to_string();
-        assert!(
-            s.contains("fo:block") && s.contains("fo:table"),
-            "Must contain both parent and child names, got: {}",
-            s
-        );
-    }
+/// `OptionError`, for a value that is not possible
+pub(crate) fn wrong_value(py: Python<'_>, message: impl Into<String>) -> PyErr {
+    simple(py, ErrorKind::Options, message.into())
+}
 
-    // ------------------------------------------------------------------
-    // From<io::Error> conversion
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn test_from_io_error_variant() {
-        let io_err = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
-        let fop_err: FopError = io_err.into();
-        assert!(
-            matches!(fop_err, FopError::IoError(_)),
-            "Must be IoError variant"
-        );
-    }
-
-    // ------------------------------------------------------------------
-    // Direct PyRuntimeError creation (independent of fop_error_to_py)
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn test_py_runtime_error_direct_creation() {
-        let err = PyRuntimeError::new_err("runtime failure");
-        Python::attach(|py| {
-            assert!(err.is_instance_of::<PyRuntimeError>(py));
-        });
-    }
-
-    #[test]
-    fn test_py_io_error_direct_creation() {
-        let err = PyIOError::new_err("io failure");
-        Python::attach(|py| {
-            assert!(err.is_instance_of::<PyIOError>(py));
-        });
-    }
-
-    #[test]
-    fn test_py_value_error_direct_creation() {
-        let err = PyValueError::new_err("value failure");
-        Python::attach(|py| {
-            assert!(err.is_instance_of::<PyValueError>(py));
-        });
-    }
+/// `FileError`, for something that does not exist
+pub(crate) fn no_file(py: Python<'_>, message: impl Into<String>) -> PyErr {
+    simple(py, ErrorKind::Io, message.into())
 }

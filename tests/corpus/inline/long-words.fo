@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Words that are wider than the lines, and one that just fits. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="160pt" page-height="200pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block font-family="Courier" font-size="10pt" line-height="12pt">before abcdefghijklmnopqrstuvwxyz0123456789ABCD after</fo:block>
+      <fo:block font-family="Courier" font-size="10pt" line-height="12pt">an exactlytwentyletters ok</fo:block>
+      <fo:block font-family="Courier" font-size="10pt" line-height="12pt" start-indent="60pt">ABCDEFGHIJKLMNOPQRST</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

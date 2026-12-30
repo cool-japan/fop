@@ -1,16 +1,19 @@
-//! FOP converter for Python - the main Python-facing API
+//! `fop.FopConverter`: conversions without options
 //!
-//! Provides `FopConverter` class that can be used from Python to convert
-//! XSL-FO documents to PDF, SVG, or plain text.
+//! The options are in [`Engine`].
 
-use crate::error::fop_error_to_py;
+use crate::caller::Receiver;
+use crate::engine::Engine;
+use fop::Format;
 use fop_core::FoTreeBuilder;
-use fop_layout::LayoutEngine;
-use fop_render::{PdfRenderer, SvgRenderer, TextRenderer};
+use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use std::io::Cursor;
+use std::path::PathBuf;
 
 /// FOP converter for Python
+///
+/// It uses the fonts of the system. A document cannot load files; for that, and for
+/// other options, there is `fop.Engine`.
 ///
 /// Usage:
 /// ```python
@@ -21,11 +24,35 @@ use std::io::Cursor;
 /// svg_string = converter.convert_to_svg(fo_xml_string)
 /// converter.convert_file("input.fo", "output.pdf")
 /// ```
-#[pyclass]
+#[pyclass(module = "fop")]
 pub struct FopConverter {
-    /// Whether verbose logging is enabled
+    /// Whether problems with the document are written to `sys.stderr`
     #[pyo3(get, set)]
     verbose: bool,
+}
+
+impl FopConverter {
+    fn engine(&self) -> Engine {
+        Engine::simple(if self.verbose {
+            Receiver::Stderr
+        } else {
+            Receiver::Nobody
+        })
+    }
+
+    /// Convert a file to another file, as the method of this name in Python
+    pub fn convert_file(&self, input_path: &str, output_path: &str) -> PyResult<()> {
+        self.convert_paths(input_path.into(), output_path.into())
+    }
+
+    fn convert(&self, document: &str, format: Format) -> PyResult<Vec<u8>> {
+        Python::attach(|py| self.engine().convert_simply(py, document, format))
+    }
+
+    fn convert_to_string(&self, document: &str, format: Format) -> PyResult<String> {
+        let output = self.convert(document, format)?;
+        String::from_utf8(output).map_err(|error| PyRuntimeError::new_err(error.to_string()))
+    }
 }
 
 #[pymethods]
@@ -44,23 +71,7 @@ impl FopConverter {
     /// Returns:
     ///     PDF content as bytes
     pub fn convert_to_pdf(&self, fo_xml: &str) -> PyResult<Vec<u8>> {
-        // Parse
-        let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-        let arena = builder.parse(cursor).map_err(fop_error_to_py)?;
-
-        // Layout
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&arena).map_err(fop_error_to_py)?;
-
-        // Render
-        let renderer = PdfRenderer::new();
-        let pdf_doc = renderer
-            .render_with_fo(&area_tree, &arena)
-            .map_err(fop_error_to_py)?;
-        let pdf_bytes = pdf_doc.to_bytes().map_err(fop_error_to_py)?;
-
-        Ok(pdf_bytes)
+        self.convert(fo_xml, Format::Pdf)
     }
 
     /// Convert XSL-FO string to SVG string
@@ -71,15 +82,7 @@ impl FopConverter {
     /// Returns:
     ///     SVG content as a string
     pub fn convert_to_svg(&self, fo_xml: &str) -> PyResult<String> {
-        let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-        let arena = builder.parse(cursor).map_err(fop_error_to_py)?;
-
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&arena).map_err(fop_error_to_py)?;
-
-        let renderer = SvgRenderer::new();
-        renderer.render_to_svg(&area_tree).map_err(fop_error_to_py)
+        self.convert_to_string(fo_xml, Format::Svg)
     }
 
     /// Convert XSL-FO string to plain text
@@ -90,15 +93,7 @@ impl FopConverter {
     /// Returns:
     ///     Plain text content as a string
     pub fn convert_to_text(&self, fo_xml: &str) -> PyResult<String> {
-        let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-        let arena = builder.parse(cursor).map_err(fop_error_to_py)?;
-
-        let engine = LayoutEngine::new();
-        let area_tree = engine.layout(&arena).map_err(fop_error_to_py)?;
-
-        let renderer = TextRenderer::new();
-        renderer.render_to_text(&area_tree).map_err(fop_error_to_py)
+        self.convert_to_string(fo_xml, Format::Text)
     }
 
     /// Convert a file to another file
@@ -106,27 +101,18 @@ impl FopConverter {
     /// Args:
     ///     input_path: Path to the input XSL-FO file
     ///     output_path: Path to the output file (format detected from extension)
-    pub fn convert_file(&self, input_path: &str, output_path: &str) -> PyResult<()> {
-        use pyo3::exceptions::PyIOError;
-
-        let fo_xml = std::fs::read_to_string(input_path)
-            .map_err(|e| PyIOError::new_err(format!("Failed to read {}: {}", input_path, e)))?;
-
-        let output_ext = std::path::Path::new(output_path)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("pdf");
-
-        let output_bytes = match output_ext {
-            "svg" => self.convert_to_svg(&fo_xml)?.into_bytes(),
-            "txt" => self.convert_to_text(&fo_xml)?.into_bytes(),
-            _ => self.convert_to_pdf(&fo_xml)?,
+    #[pyo3(name = "convert_file", signature = (input_path, output_path))]
+    fn convert_paths(&self, input_path: PathBuf, output_path: PathBuf) -> PyResult<()> {
+        let extension = output_path.extension();
+        let format = match extension.and_then(|extension| extension.to_str()) {
+            Some("svg") => Format::Svg,
+            Some("txt") => Format::Text,
+            _ => Format::Pdf,
         };
-
-        std::fs::write(output_path, &output_bytes)
-            .map_err(|e| PyIOError::new_err(format!("Failed to write {}: {}", output_path, e)))?;
-
-        Ok(())
+        Python::attach(|py| {
+            let engine = self.engine();
+            engine.convert_file_simply(py, input_path, output_path, format)
+        })
     }
 
     /// Validate an XSL-FO document
@@ -138,9 +124,7 @@ impl FopConverter {
     ///     Dictionary with "valid" (bool), "nodes" (int), and optionally "error" (str)
     pub fn validate(&self, fo_xml: &str) -> PyResult<(bool, usize, Option<String>)> {
         let builder = FoTreeBuilder::new();
-        let cursor = Cursor::new(fo_xml.as_bytes());
-
-        match builder.parse(cursor) {
+        match builder.parse_str(fo_xml) {
             Ok(arena) => Ok((true, arena.len(), None)),
             Err(e) => Ok((false, 0, Some(e.to_string()))),
         }
@@ -532,7 +516,7 @@ mod tests {
     fn test_version_is_semver_format() {
         let converter = FopConverter::new();
         let version = converter.version();
-        // Should be like "fop-python 0.1.0"
+        // Should be like "fop-python 0.2.0"
         assert!(
             version.contains("."),
             "Version should contain a dot (semver), got: {}",
@@ -777,5 +761,21 @@ mod tests {
         let c2 = FopConverter::default();
         assert_eq!(c1.verbose, c2.verbose);
         assert_eq!(c1.version(), c2.version());
+    }
+
+    /// A Python string is decoded text. The encoding that its XML declaration
+    /// names described the bytes it came from and must not be applied again.
+    #[test]
+    fn test_declared_encoding_is_not_applied_to_a_string() {
+        let fo = SIMPLE_FO
+            .replace("UTF-8", "ISO-8859-1")
+            .replace("Hello from Python binding test!", "Grüße café");
+        let converter = FopConverter::new();
+        let text = converter
+            .convert_to_text(&fo)
+            .expect("test: should succeed");
+        assert!(text.contains("Grüße café"), "text was {text:?}");
+        let svg = converter.convert_to_svg(&fo).expect("test: should succeed");
+        assert!(svg.contains("Grüße"), "svg was {svg}");
     }
 }

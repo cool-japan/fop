@@ -1,11 +1,10 @@
-//! WebAssembly bindings for Apache FOP
+//! WebAssembly bindings for the fop XSL-FO processor
 //!
-//! Provides XSL-FO to PDF/SVG conversion in the browser via wasm-bindgen.
+//! Converts XSL-FO, or XML with an XSLT stylesheet, in browsers and in Node.js.
 //!
 //! # JavaScript Usage
 //!
 //! ```javascript
-//! // The npm package is built for bundlers; a build with `--target web` needs `await init()`
 //! import { FopConverter, convertFoToPdf } from '@cooljapan/fop';
 //!
 //! // Class-based API
@@ -14,29 +13,33 @@
 //! const svgString = fop.convertToSvg(foXmlString);
 //!
 //! // One-shot function API
-//! const otherPdfBytes = convertFoToPdf(foXmlString);
+//! const pdfBytes = convertFoToPdf(foXmlString);
 //! ```
+//!
+//! [`FopProcessor`] takes fonts, pictures, stylesheets, limits and a function for events, and
+//! has options for each conversion. What it throws is an `Error`, see [`error::Failure`].
 
 pub mod converter;
 pub mod error;
+pub mod guard;
+mod js;
+pub mod options;
+pub mod processor;
 
 pub use converter::{convert_fo_to_pdf, convert_fo_to_svg, supported_formats, FopConverter};
+pub use processor::FopProcessor;
 
 // ============================================================================
 // Unit tests for lib.rs (module-level re-exports and public surface)
 // ============================================================================
 //
-// Note: `JsValue::from_str` panics on non-wasm32 native targets, so we avoid
-// calling `fop_error_to_js` / `error_to_js` at test runtime. Those helpers are
-// exercised indirectly through Display output checks.
+// Note: `JsValue::from_str` panics on non-wasm32 native targets, so errors for
+// JavaScript are tested in `tests/web.rs` and `tests/package`.
 
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod tests {
-    use crate::converter::{
-        convert_fo_to_pdf_internal, convert_fo_to_svg_internal, convert_fo_to_text_internal,
-        supported_formats, validate_fo_internal, FopConverter,
-    };
+    use crate::converter::{supported_formats, FopConverter};
 
     // ------------------------------------------------------------------
     // Shared minimal FO fixture
@@ -83,8 +86,14 @@ mod tests {
     }
 
     #[test]
-    fn test_supported_formats_has_three_entries() {
-        assert_eq!(supported_formats().len(), 3);
+    fn test_supported_formats_are_those_of_the_library() {
+        let raster: &[&str] = if cfg!(feature = "raster") {
+            &["png", "jpeg"]
+        } else {
+            &[]
+        };
+        let formats = [&["pdf", "ps", "svg"], raster, &["text"]].concat();
+        assert_eq!(supported_formats(), formats);
     }
 
     // ------------------------------------------------------------------
@@ -117,12 +126,12 @@ mod tests {
     }
 
     // ------------------------------------------------------------------
-    // convert_fo_to_pdf_internal
+    // fo_to_pdf
     // ------------------------------------------------------------------
 
     #[test]
-    fn test_convert_fo_to_pdf_internal_valid_fo() {
-        let result = convert_fo_to_pdf_internal(MINIMAL_FO);
+    fn test_convert_fo_to_pdf_valid_fo() {
+        let result = FopConverter::fo_to_pdf(MINIMAL_FO);
         assert!(
             result.is_ok(),
             "valid FO must produce Ok: {:?}",
@@ -131,35 +140,35 @@ mod tests {
     }
 
     #[test]
-    fn test_convert_fo_to_pdf_internal_produces_pdf_header() {
-        let bytes = convert_fo_to_pdf_internal(MINIMAL_FO).expect("test: should succeed");
+    fn test_convert_fo_to_pdf_produces_pdf_header() {
+        let bytes = FopConverter::fo_to_pdf(MINIMAL_FO).expect("test: should succeed");
         assert!(bytes.starts_with(b"%PDF-"), "output must start with %PDF-");
     }
 
     #[test]
-    fn test_convert_fo_to_pdf_internal_invalid_fo_returns_err() {
-        let result = convert_fo_to_pdf_internal("<invalid-xml></not-closed>");
+    fn test_convert_fo_to_pdf_invalid_fo_returns_err() {
+        let result = FopConverter::fo_to_pdf("<invalid-xml></not-closed>");
         assert!(result.is_err(), "invalid FO must return Err");
     }
 
     #[test]
-    fn test_convert_fo_to_pdf_internal_empty_input_no_panic() {
-        let _ = convert_fo_to_pdf_internal("");
+    fn test_convert_fo_to_pdf_empty_input_no_panic() {
+        let _ = FopConverter::fo_to_pdf("");
     }
 
     #[test]
-    fn test_convert_fo_to_pdf_internal_result_not_empty() {
-        let bytes = convert_fo_to_pdf_internal(MINIMAL_FO).expect("test: should succeed");
+    fn test_convert_fo_to_pdf_result_not_empty() {
+        let bytes = FopConverter::fo_to_pdf(MINIMAL_FO).expect("test: should succeed");
         assert!(!bytes.is_empty(), "PDF output must not be empty");
     }
 
     // ------------------------------------------------------------------
-    // convert_fo_to_svg_internal
+    // fo_to_svg
     // ------------------------------------------------------------------
 
     #[test]
-    fn test_convert_fo_to_svg_internal_returns_svg() {
-        let result = convert_fo_to_svg_internal(MINIMAL_FO);
+    fn test_convert_fo_to_svg_returns_svg() {
+        let result = FopConverter::fo_to_svg(MINIMAL_FO);
         assert!(result.is_ok(), "SVG conversion of valid FO must succeed");
         assert!(
             result.expect("test: should succeed").contains("<svg"),
@@ -168,29 +177,29 @@ mod tests {
     }
 
     #[test]
-    fn test_convert_fo_to_svg_internal_invalid_fo_returns_err() {
-        let result = convert_fo_to_svg_internal("<invalid-xml></not-closed>");
+    fn test_convert_fo_to_svg_invalid_fo_returns_err() {
+        let result = FopConverter::fo_to_svg("<invalid-xml></not-closed>");
         assert!(result.is_err(), "invalid FO must return SVG Err");
     }
 
     #[test]
-    fn test_convert_fo_to_svg_internal_empty_input_no_panic() {
-        let _ = convert_fo_to_svg_internal("");
+    fn test_convert_fo_to_svg_empty_input_no_panic() {
+        let _ = FopConverter::fo_to_svg("");
     }
 
     #[test]
-    fn test_convert_fo_to_svg_internal_svg_not_empty() {
-        let svg = convert_fo_to_svg_internal(MINIMAL_FO).expect("test: should succeed");
+    fn test_convert_fo_to_svg_svg_not_empty() {
+        let svg = FopConverter::fo_to_svg(MINIMAL_FO).expect("test: should succeed");
         assert!(!svg.is_empty(), "SVG output must not be empty");
     }
 
     // ------------------------------------------------------------------
-    // validate_fo_internal
+    // fo_validate
     // ------------------------------------------------------------------
 
     #[test]
-    fn test_validate_fo_internal_valid_returns_positive_count() {
-        let result = validate_fo_internal(MINIMAL_FO);
+    fn test_validate_fo_valid_returns_positive_count() {
+        let result = FopConverter::fo_validate(MINIMAL_FO);
         assert!(result.is_ok(), "valid FO must pass validation");
         assert!(
             result.expect("test: should succeed") > 0,
@@ -199,63 +208,50 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_fo_internal_invalid_xml_returns_err() {
-        let result = validate_fo_internal("<bad");
+    fn test_validate_fo_invalid_xml_returns_err() {
+        let result = FopConverter::fo_validate("<bad");
         assert!(result.is_err(), "invalid XML must fail validation");
     }
 
     #[test]
-    fn test_validate_fo_internal_empty_returns_err_or_zero() {
-        let result = validate_fo_internal("");
+    fn test_validate_fo_empty_returns_err_or_zero() {
+        let result = FopConverter::fo_validate("");
         if let Ok(n) = result {
             assert_eq!(n, 0, "empty string should yield 0 nodes if Ok");
         } // expected: Err case is acceptable
     }
 
+    /// The message quotes the document, so it can hold any character.
+    #[test]
+    fn validate_returns_json_whatever_the_message_contains() {
+        // A backslash, a line break, and a quotation mark
+        for document in ["<a\\x/>", "<a b=\"&c\nd;\"/>", "<a xmlns='\"\\x'/>"] {
+            let json = FopConverter::validation(document).expect("test: JSON");
+            let value: serde_json::Value = serde_json::from_str(&json)
+                .unwrap_or_else(|error| panic!("{document:?}: {error} in {json}"));
+            assert_eq!(value["valid"], false);
+            let message = fop_core::FoTreeBuilder::new()
+                .parse_str(document)
+                .map_or_else(|error| error.to_string(), |_| String::new());
+            assert_eq!(value["error"], message.as_str());
+        }
+    }
+
     // ------------------------------------------------------------------
-    // convert_fo_to_text_internal
+    // fo_to_text
     // ------------------------------------------------------------------
 
     #[test]
-    fn test_convert_fo_to_text_internal_contains_content() {
-        let result = convert_fo_to_text_internal(MINIMAL_FO);
+    fn test_convert_fo_to_text_contains_content() {
+        let result = FopConverter::fo_to_text(MINIMAL_FO);
         assert!(result.is_ok(), "text conversion must succeed");
         let text = result.expect("test: should succeed");
         assert!(!text.is_empty(), "text output must not be empty");
     }
 
     #[test]
-    fn test_convert_fo_to_text_internal_invalid_fo_returns_err() {
-        let result = convert_fo_to_text_internal("<invalid-xml></not-closed>");
+    fn test_convert_fo_to_text_invalid_fo_returns_err() {
+        let result = FopConverter::fo_to_text("<invalid-xml></not-closed>");
         assert!(result.is_err(), "invalid FO must return text Err");
-    }
-
-    // ------------------------------------------------------------------
-    // FopError Display strings verify what JsValue would receive
-    // (without calling JsValue::from_str which panics on native targets)
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn test_fop_error_display_for_js_parse_error() {
-        use fop_types::FopError;
-        let err = FopError::ParseError("js-bound test".to_string());
-        // This is exactly what fop_error_to_js() passes to JsValue::from_str
-        let would_be_js_str = err.to_string();
-        assert!(
-            would_be_js_str.contains("js-bound test"),
-            "String fed to JsValue must contain message, got: {}",
-            would_be_js_str
-        );
-    }
-
-    #[test]
-    fn test_fop_error_display_for_js_generic_error() {
-        use fop_types::FopError;
-        let err = FopError::Generic("lib generic test".to_string());
-        let would_be_js_str = err.to_string();
-        assert!(
-            would_be_js_str.contains("lib generic test"),
-            "Generic error string must pass through unchanged"
-        );
     }
 }

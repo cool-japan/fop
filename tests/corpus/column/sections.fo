@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Headings over both columns, one with a footnote, and what is between them in columns. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Courier" font-size="10pt" line-height="12pt">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="320pt" page-height="244pt" margin="50pt">
+      <fo:region-body column-count="2" column-gap="20pt"/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block span="all">h01 heading over both columns</fo:block>
+      <fo:block>a01</fo:block>
+      <fo:block>a02</fo:block>
+      <fo:block>a03</fo:block>
+      <fo:block>a04</fo:block>
+      <fo:block>a05</fo:block>
+      <fo:block span="all">h02 another one <fo:footnote><fo:inline>(1)</fo:inline><fo:footnote-body><fo:block>n01 a footnote over both columns</fo:block></fo:footnote-body></fo:footnote></fo:block>
+      <fo:block>b01</fo:block>
+      <fo:block>b02</fo:block>
+      <fo:block>b03</fo:block>
+      <fo:block>b04</fo:block>
+      <fo:block>b05</fo:block>
+      <fo:block>b06</fo:block>
+      <fo:block>b07</fo:block>
+      <fo:block>b08</fo:block>
+      <fo:block>b09</fo:block>
+      <fo:block>b10</fo:block>
+      <fo:block>b11</fo:block>
+      <fo:block>b12</fo:block>
+      <fo:block>b13</fo:block>
+      <fo:block>b14</fo:block>
+      <fo:block>b15</fo:block>
+      <fo:block>b16</fo:block>
+      <fo:block span="all">h03 the end</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

@@ -6,6 +6,8 @@
 mod advanced_tests;
 mod basic_tests;
 mod cli_tests;
+#[path = "../support/cpu_time.rs"]
+mod cpu_time;
 // conformance_tests split into multiple modules (each <2000 lines per policy)
 mod conformance_advanced;
 mod conformance_basic;
@@ -22,15 +24,24 @@ mod conformance_realworld;
 mod conformance_table_extended;
 mod error_tests;
 mod i18n_tests;
+mod inheritance_tests;
+mod jobs_at_once;
+mod pdf_document;
+mod pdf_fonts;
 mod pdf_output_regressions;
+mod pdf_text;
 mod real_world_tests;
 mod regression_tests;
+// The corpus target uses the parts of the support module that are unused here.
+#[allow(dead_code)]
+#[path = "../support/mod.rs"]
+mod support;
 mod table_tests;
+mod tagged_pdf;
 mod text_flow_tests;
 mod verify_tests;
 
-use fop_core::FoTreeBuilder;
-use fop_layout::LayoutEngine;
+use fop_core::{FoTree, FoTreeBuilder};
 use fop_render::{PdfRenderer, PdfValidator};
 use std::fs;
 use std::io::Cursor;
@@ -42,16 +53,38 @@ pub fn process_fo_document(fo_content: &str) -> Result<Vec<u8>, Box<dyn std::err
     let cursor = Cursor::new(fo_content.as_bytes());
     let arena = builder.parse(cursor)?;
 
-    // Layout
-    let engine = LayoutEngine::new();
-    let area_tree = engine.layout(&arena)?;
+    // Lay out, and write to PDF page by page
+    Ok(PdfRenderer::new().convert(&arena)?)
+}
 
-    // Render to PDF (with bookmark/outline support from FO tree)
-    let renderer = PdfRenderer::new();
-    let pdf_doc = renderer.render_with_fo(&area_tree, &arena)?;
-    let bytes = pdf_doc.to_bytes()?;
+/// What the PDF file for a document shows
+pub fn probe(fo_tree: &FoTree) -> support::probe::Probe {
+    let pdf = PdfRenderer::new()
+        .convert(fo_tree)
+        .expect("test: converted");
+    support::probe::Probe::load(&pdf).expect("test: readable PDF")
+}
 
-    Ok(bytes)
+/// The words of a file in the order of painting, with single spaces between them
+pub fn words(probe: &support::probe::Probe) -> String {
+    let words = probe.pages.iter().flat_map(|page| &page.words);
+    let words: Vec<&str> = words.map(|word| word.text.as_str()).collect();
+    words.join(" ")
+}
+
+/// Every text between two tags of the document is in the plain text, whole and in one piece,
+/// apart from white space.
+pub fn assert_all_text(document: &str, fo_tree: &FoTree) {
+    let letters = |text: &str| -> String { text.split_whitespace().collect() };
+    let found = fop_render::TextRenderer::new().extract(fo_tree);
+    let found = letters(&found.expect("test: text"));
+    let after_tags = document.split('>').skip(1);
+    let texts = after_tags.filter_map(|part| part.split('<').next());
+    let texts: Vec<String> = texts.map(letters).filter(|text| !text.is_empty()).collect();
+    assert!(!texts.is_empty(), "test: a document with text");
+    for text in texts {
+        assert!(found.contains(&text), "{text:?} is not in {found:?}");
+    }
 }
 
 /// Helper function to load a fixture file
@@ -107,35 +140,15 @@ pub fn process_fo_document_format(
     let cursor = Cursor::new(fo_content.as_bytes());
     let arena = builder.parse(cursor)?;
 
-    // Layout
-    let engine = LayoutEngine::new();
-    let area_tree = engine.layout(&arena)?;
-
-    match format {
-        "ps" => {
-            use fop_render::PsRenderer;
-            let renderer = PsRenderer::new();
-            let ps_string = renderer.render_to_ps(&area_tree)?;
-            Ok(ps_string.into_bytes())
-        }
-        "text" => {
-            use fop_render::TextRenderer;
-            let renderer = TextRenderer::new();
-            let text_string = renderer.render_to_text(&area_tree)?;
-            Ok(text_string.into_bytes())
-        }
+    Ok(match format {
+        "ps" => fop_render::PsRenderer::new().convert(&arena)?.into_bytes(),
+        "text" => fop_render::TextRenderer::new()
+            .convert(&arena)?
+            .into_bytes(),
         "svg" => {
-            use fop_render::SvgRenderer;
-            let renderer = SvgRenderer::new();
-            let svg_string = renderer.render_to_svg(&area_tree)?;
-            Ok(svg_string.into_bytes())
+            let svg = fop_render::SvgRenderer::new().convert(&arena)?;
+            svg.to_string().into_bytes()
         }
-        _ => {
-            // Default: PDF
-            let renderer = fop_render::PdfRenderer::new();
-            let pdf_doc = renderer.render_with_fo(&area_tree, &arena)?;
-            let bytes = pdf_doc.to_bytes()?;
-            Ok(bytes)
-        }
-    }
+        _ => PdfRenderer::new().convert(&arena)?,
+    })
 }

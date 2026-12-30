@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A one-page article with the idioms of the DocBook XSL stylesheets. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="serif,Symbol,ZapfDingbats" font-size="10pt"
+    line-height="14pt" font-selection-strategy="character-by-character" line-height-shift-adjustment="disregard-shifts" language="en">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="body" page-width="400pt" page-height="500pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="50pt" margin-right="50pt">
+      <fo:region-body margin-top="30pt" margin-bottom="30pt" column-count="1"/>
+      <fo:region-before region-name="xsl-region-before-odd" extent="20pt" display-align="before"/>
+      <fo:region-after region-name="xsl-region-after-odd" extent="20pt" display-align="after"/>
+    </fo:simple-page-master>
+    <fo:page-sequence-master master-name="article">
+      <fo:repeatable-page-master-alternatives>
+        <fo:conditional-page-master-reference master-reference="body" odd-or-even="odd"/>
+        <fo:conditional-page-master-reference master-reference="body" odd-or-even="even"/>
+      </fo:repeatable-page-master-alternatives>
+    </fo:page-sequence-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="article" id="article" initial-page-number="auto" format="1" hyphenate="false">
+    <fo:static-content flow-name="xsl-region-before-odd">
+      <fo:block text-align="center">Pure Rust &#8212; an article</fo:block>
+    </fo:static-content>
+    <fo:static-content flow-name="xsl-region-after-odd">
+      <fo:block text-align="center"><fo:page-number/></fo:block>
+    </fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block id="intro">
+        <fo:block font-family="sans-serif" font-weight="bold" font-size="16pt" line-height="20pt"
+            space-before.optimum="12pt" space-before.minimum="9.6pt" space-before.maximum="14.4pt"
+            keep-with-next.within-column="always">1. Introduction</fo:block>
+        <fo:block space-before.optimum="1em" space-before.minimum="0.8em" space-before.maximum="1.2em">The
+          program <fo:inline font-family="monospace">fop</fo:inline> formats <fo:inline font-style="italic">objects</fo:inline>; see
+          <fo:basic-link internal-destination="tips">Tips</fo:basic-link>.<fo:footnote>
+            <fo:inline font-size="6pt" baseline-shift="super">1</fo:inline>
+            <fo:footnote-body>
+              <fo:block font-size="8pt" line-height="10pt">1 A footnote.</fo:block>
+            </fo:footnote-body>
+          </fo:footnote></fo:block>
+        <fo:list-block provisional-distance-between-starts="1.5em" provisional-label-separation="0.2em"
+            space-before.optimum="1em">
+          <fo:list-item>
+            <fo:list-item-label end-indent="label-end()"><fo:block>&#8226;</fo:block></fo:list-item-label>
+            <fo:list-item-body start-indent="body-start()"><fo:block>Alpha</fo:block></fo:list-item-body>
+          </fo:list-item>
+          <fo:list-item space-before.optimum="0.5em">
+            <fo:list-item-label end-indent="label-end()"><fo:block>&#8226;</fo:block></fo:list-item-label>
+            <fo:list-item-body start-indent="body-start()"><fo:block>Omega</fo:block></fo:list-item-body>
+          </fo:list-item>
+        </fo:list-block>
+        <fo:block id="tips" space-before.optimum="1em" font-family="monospace" font-size="9pt" line-height="12pt"
+            wrap-option="no-wrap" white-space-collapse="false" white-space-treatment="preserve"
+            linefeed-treatment="preserve" text-align="start">fn main() {
+    run();
+}</fo:block>
+      </fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

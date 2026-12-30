@@ -405,24 +405,21 @@ fn conformance_relative_font_size() {
 }
 
 // ---------------------------------------------------------------------------
-// Area tree serialization
+// Places on the page
 // ---------------------------------------------------------------------------
 
+/// XSL-FO 1.1, 4.5: Times of 12pt in a line of 14.4pt has its baseline
+/// (14.4 + 0.466 * 12) / 2 = 9.996pt below the top of the body.
 #[test]
-fn conformance_area_tree_serialization() {
-    // Verify area tree serialization produces useful output
-    let fo = wrap_fo(r##"<fo:block font-size="12pt">Serialization test</fo:block>"##);
-    let arena = fop_core::FoTreeBuilder::new()
-        .parse(std::io::Cursor::new(fo.as_bytes()))
-        .expect("test: should succeed");
-    let engine = fop_layout::LayoutEngine::new();
-    let area_tree = engine.layout(&arena).expect("test: should succeed");
-    let serialized = area_tree.serialize();
-    assert!(
-        serialized.contains("Page"),
-        "serialize() should contain 'Page'"
-    );
-    assert!(!serialized.is_empty(), "serialize() should not be empty");
+fn conformance_text_is_where_the_page_says() {
+    let fo = wrap_fo(r##"<fo:block font-size="12pt">Placement test</fo:block>"##);
+    let tree = fop_core::FoTreeBuilder::new().parse_str(&fo);
+    let found = super::probe(&tree.expect("test: should succeed"));
+    assert_eq!(super::words(&found), "Placement test");
+    let mm = |count: f64| count / 25.4 * 72.0;
+    let word = &found.pages[0].words[0];
+    assert!((word.x0 - mm(25.0)).abs() < 0.02, "{word:?}");
+    assert!((word.baseline - mm(20.0) - 9.996).abs() < 0.02, "{word:?}");
 }
 
 // ---------------------------------------------------------------------------
@@ -445,33 +442,21 @@ fn conformance_calc_expressions() {
 }
 
 // ---------------------------------------------------------------------------
-// Area tree diffing for regression testing
+// Differences between documents, for regression testing
 // ---------------------------------------------------------------------------
 
 #[test]
-fn conformance_area_tree_diff() {
-    // Verify area tree diffing detects changes correctly
-    let fo1 = wrap_fo(r##"<fo:block font-size="12pt">Hello World</fo:block>"##);
-    let fo2 = wrap_fo(r##"<fo:block font-size="12pt">Hello World</fo:block>"##);
-
-    let arena1 = fop_core::FoTreeBuilder::new()
-        .parse(std::io::Cursor::new(fo1.as_bytes()))
-        .expect("test: should succeed");
-    let arena2 = fop_core::FoTreeBuilder::new()
-        .parse(std::io::Cursor::new(fo2.as_bytes()))
-        .expect("test: should succeed");
-
-    let engine = fop_layout::LayoutEngine::new();
-    let tree1 = engine.layout(&arena1).expect("test: should succeed");
-    let tree2 = engine.layout(&arena2).expect("test: should succeed");
-
-    // Same document should produce no diffs
-    let diffs = tree1.diff(&tree2);
-    assert!(
-        diffs.is_empty(),
-        "Identical documents should produce no diffs: {:?}",
-        diffs
-    );
+fn conformance_equal_documents_give_equal_files() {
+    let pdf = |text: &str| {
+        let fo = wrap_fo(&format!(
+            r##"<fo:block font-size="12pt">{text}</fo:block>"##
+        ));
+        check_fo(&fo)
+    };
+    // The files have the time in seconds, and one can end between them.
+    let is_equal = || pdf("Hello World") == pdf("Hello World");
+    assert!((0..5).any(|_| is_equal()));
+    assert_ne!(pdf("Hello World"), pdf("Hello Word"));
 }
 
 // ---------------------------------------------------------------------------
@@ -504,11 +489,9 @@ fn conformance_declarations_support() {
     let arena = fop_core::FoTreeBuilder::new()
         .parse(std::io::Cursor::new(fo_input.as_bytes()))
         .expect("fo:declarations should be parsed without error");
-    let engine = fop_layout::LayoutEngine::new();
-    let area_tree = engine
-        .layout(&arena)
-        .expect("layout should succeed with fo:declarations");
-    assert!(!area_tree.is_empty(), "Area tree should not be empty");
+    let found = super::probe(&arena);
+    assert_eq!(found.pages.len(), 1);
+    assert_eq!(super::words(&found), "Color profile test");
 }
 
 // ---------------------------------------------------------------------------
@@ -544,13 +527,7 @@ fn conformance_unsupported_element_passthrough() {
         result.err()
     );
     let arena = result.expect("test: should succeed");
-    let engine = fop_layout::LayoutEngine::new();
-    let layout_result = engine.layout(&arena);
-    assert!(
-        layout_result.is_ok(),
-        "fo:wrapper should be handled gracefully: {:?}",
-        layout_result.err()
-    );
+    assert_eq!(super::words(&super::probe(&arena)), "Wrapped content");
 }
 
 // ---------------------------------------------------------------------------

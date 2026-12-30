@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Cell padding surrounds the content and enlarges the row. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="300pt" page-height="200pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page" font-family="Helvetica" font-size="10pt"
+      line-height="12pt">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:table table-layout="fixed" width="260pt">
+        <fo:table-column column-width="100pt"/>
+        <fo:table-column column-width="160pt"/>
+        <fo:table-body>
+          <fo:table-row>
+            <fo:table-cell padding="6pt" background-color="#ffcc00"><fo:block>PAD</fo:block></fo:table-cell>
+            <fo:table-cell padding-left="10pt"><fo:block>SECOND</fo:block></fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:table-cell><fo:block>NEXT</fo:block></fo:table-cell>
+            <fo:table-cell><fo:block>END</fo:block></fo:table-cell>
+          </fo:table-row>
+        </fo:table-body>
+      </fo:table>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

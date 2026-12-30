@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A small book: title page, table of contents, two chapters, running heads, bookmarks. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Times" font-size="10pt" line-height="14pt">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="front" page-width="300pt" page-height="400pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="30pt" margin-right="30pt">
+      <fo:region-body margin-top="30pt" margin-bottom="30pt"/>
+      <fo:region-before region-name="front-header" extent="20pt"/>
+      <fo:region-after region-name="footer" extent="20pt"/>
+    </fo:simple-page-master>
+    <fo:simple-page-master master-name="first" page-width="300pt" page-height="400pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="30pt" margin-right="30pt">
+      <fo:region-body margin-top="30pt" margin-bottom="30pt"/>
+      <fo:region-before region-name="first-header" extent="20pt"/>
+      <fo:region-after region-name="footer" extent="20pt"/>
+    </fo:simple-page-master>
+    <fo:simple-page-master master-name="odd" page-width="300pt" page-height="400pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="30pt" margin-right="30pt">
+      <fo:region-body margin-top="30pt" margin-bottom="30pt"/>
+      <fo:region-before region-name="odd-header" extent="20pt"/>
+      <fo:region-after region-name="footer" extent="20pt"/>
+    </fo:simple-page-master>
+    <fo:simple-page-master master-name="even" page-width="300pt" page-height="400pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="30pt" margin-right="30pt">
+      <fo:region-body margin-top="30pt" margin-bottom="30pt"/>
+      <fo:region-before region-name="even-header" extent="20pt"/>
+      <fo:region-after region-name="footer" extent="20pt"/>
+    </fo:simple-page-master>
+    <fo:simple-page-master master-name="blank" page-width="300pt" page-height="400pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="30pt" margin-right="30pt">
+      <fo:region-body margin-top="30pt" margin-bottom="30pt"/>
+      <fo:region-before region-name="blank-header" extent="20pt"/>
+      <fo:region-after region-name="blank-footer" extent="20pt"/>
+    </fo:simple-page-master>
+    <fo:page-sequence-master master-name="chapter">
+      <fo:repeatable-page-master-alternatives>
+        <fo:conditional-page-master-reference master-reference="blank" blank-or-not-blank="blank"/>
+        <fo:conditional-page-master-reference master-reference="first" page-position="first"/>
+        <fo:conditional-page-master-reference master-reference="odd" odd-or-even="odd"/>
+        <fo:conditional-page-master-reference master-reference="even" odd-or-even="even"/>
+      </fo:repeatable-page-master-alternatives>
+    </fo:page-sequence-master>
+  </fo:layout-master-set>
+  <fo:bookmark-tree>
+    <fo:bookmark internal-destination="c1"><fo:bookmark-title>Chapter 1. Beginnings</fo:bookmark-title>
+      <fo:bookmark internal-destination="s1"><fo:bookmark-title>1.1. Second page</fo:bookmark-title></fo:bookmark>
+    </fo:bookmark>
+    <fo:bookmark internal-destination="c2"><fo:bookmark-title>Chapter 2. Endings</fo:bookmark-title></fo:bookmark>
+  </fo:bookmark-tree>
+  <fo:page-sequence master-reference="front" format="i" initial-page-number="1" force-page-count="even">
+    <fo:static-content flow-name="footer">
+      <fo:block text-align="center"><fo:page-number/></fo:block>
+    </fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block font-size="20pt" line-height="24pt" text-align="center">Book</fo:block>
+      <fo:block break-before="page" font-weight="bold">Contents</fo:block>
+      <fo:block text-align-last="justify" start-indent="0pt"><fo:basic-link internal-destination="c1">Chapter 1. Beginnings</fo:basic-link>
+        <fo:leader leader-pattern="dots"/> <fo:page-number-citation ref-id="c1"/></fo:block>
+      <fo:block text-align-last="justify" start-indent="12pt"><fo:basic-link internal-destination="s1">1.1. Second page</fo:basic-link>
+        <fo:leader leader-pattern="dots"/> <fo:page-number-citation ref-id="s1"/></fo:block>
+      <fo:block text-align-last="justify" start-indent="0pt"><fo:basic-link internal-destination="c2">Chapter 2. Endings</fo:basic-link>
+        <fo:leader leader-pattern="dots"/> <fo:page-number-citation ref-id="c2"/></fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+  <fo:page-sequence master-reference="chapter" format="1" initial-page-number="1" id="c1">
+    <fo:static-content flow-name="odd-header">
+      <fo:block text-align="right"><fo:retrieve-marker retrieve-class-name="title" retrieve-position="first-including-carryover" retrieve-boundary="page-sequence"/></fo:block>
+    </fo:static-content>
+    <fo:static-content flow-name="even-header">
+      <fo:block>Even header</fo:block>
+    </fo:static-content>
+    <fo:static-content flow-name="blank-header">
+      <fo:block>Intentionally blank</fo:block>
+    </fo:static-content>
+    <fo:static-content flow-name="footer">
+      <fo:block text-align="center"><fo:page-number/></fo:block>
+    </fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block font-size="16pt" line-height="20pt" font-weight="bold"><fo:marker marker-class-name="title">Chapter 1. Beginnings</fo:marker>Chapter 1. Beginnings</fo:block>
+      <fo:block>Text one</fo:block>
+      <fo:block break-before="page" id="s1" font-weight="bold">1.1. Second page</fo:block>
+      <fo:block break-before="page">Text three</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+  <fo:page-sequence master-reference="chapter" format="1" initial-page-number="auto-odd" id="c2">
+    <fo:static-content flow-name="odd-header">
+      <fo:block text-align="right"><fo:retrieve-marker retrieve-class-name="title" retrieve-position="first-including-carryover" retrieve-boundary="page-sequence"/></fo:block>
+    </fo:static-content>
+    <fo:static-content flow-name="footer">
+      <fo:block text-align="center"><fo:page-number/></fo:block>
+    </fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block font-size="16pt" line-height="20pt" font-weight="bold"><fo:marker marker-class-name="title">Chapter 2. Endings</fo:marker>Chapter 2. Endings</fo:block>
+      <fo:block>Text five</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

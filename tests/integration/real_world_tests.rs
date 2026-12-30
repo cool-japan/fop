@@ -2,9 +2,8 @@
 //!
 //! Tests using realistic XSL-FO documents that would be used in production.
 
+use super::{assert_all_text, probe, words};
 use fop_core::FoTreeBuilder;
-use fop_layout::LayoutEngine;
-use fop_render::PdfRenderer;
 use std::io::Cursor;
 
 /// Test a complete invoice document with table, formatting, and calculations
@@ -34,28 +33,18 @@ fn test_production_invoice() {
 
     assert!(fo_tree.len() > 5, "Invoice should have many nodes");
 
-    // Layout
-    let engine = LayoutEngine::new();
-    let area_tree = engine.layout(&fo_tree).expect("Failed to layout invoice");
-
-    assert!(area_tree.len() > 3, "Invoice should have many areas");
-
-    // Render to PDF
-    let renderer = PdfRenderer::new();
-    let pdf = renderer
-        .render(&area_tree)
-        .expect("Failed to render invoice PDF");
+    let pdf = probe(&fo_tree);
 
     assert_eq!(pdf.pages.len(), 1, "Invoice should be 1 page");
 
-    // Generate bytes
-    let bytes = pdf.to_bytes().expect("Failed to serialize PDF");
-
-    let content = String::from_utf8_lossy(&bytes);
-    for line in ["(INVOICE) Tj", "(Invoice Number: INV-001) Tj"] {
-        assert!(content.contains(line), "PDF should paint {line}");
-    }
-    assert!(bytes.starts_with(b"%PDF-"), "Should be valid PDF");
+    assert_eq!(words(&pdf), "INVOICE Invoice Number: INV-001");
+    let [heading, number] = [&pdf.pages[0].words[0], &pdf.pages[0].words[1]];
+    assert_eq!((heading.font.as_str(), heading.size), ("Times-Bold", 16.0));
+    // Times: (19.2 + 0.466 * 16) / 2 of the first line are below its baseline, as are the
+    // 12pt between the blocks and (14.4 + 0.466 * 12) / 2 of the second one (4.5).
+    let gap = 19.2 - (19.2 + 0.466 * 16.0) / 2.0 + 12.0 + (14.4 + 0.466 * 12.0) / 2.0;
+    let found = number.baseline - heading.baseline;
+    assert!((found - gap).abs() < 0.05, "{found}, expected {gap}");
 }
 
 /// Test a multi-page report with headers and footers
@@ -136,15 +125,10 @@ fn test_multi_page_report() {
         .parse(Cursor::new(report_fo))
         .expect("Failed to parse report");
 
-    let engine = LayoutEngine::new();
-    let area_tree = engine.layout(&fo_tree).expect("Failed to layout report");
-
-    let renderer = PdfRenderer::new();
-    let pdf = renderer
-        .render(&area_tree)
-        .expect("Failed to render report");
+    let pdf = probe(&fo_tree);
 
     assert!(!pdf.pages.is_empty(), "Report should have at least 1 page");
+    assert_all_text(report_fo, &fo_tree);
 }
 
 /// Test a form with various field types
@@ -210,13 +194,10 @@ fn test_form_document() {
         .parse(Cursor::new(form_fo))
         .expect("Failed to parse form");
 
-    let engine = LayoutEngine::new();
-    let area_tree = engine.layout(&fo_tree).expect("Failed to layout form");
-
-    let renderer = PdfRenderer::new();
-    let pdf = renderer.render(&area_tree).expect("Failed to render form");
+    let pdf = probe(&fo_tree);
 
     assert_eq!(pdf.pages.len(), 1, "Form should be 1 page");
+    assert_all_text(form_fo, &fo_tree);
 }
 
 /// Test handling of special characters and Unicode
@@ -248,18 +229,9 @@ fn test_unicode_document() {
         .parse(Cursor::new(unicode_fo))
         .expect("Failed to parse Unicode document");
 
-    let engine = LayoutEngine::new();
-    let area_tree = engine
-        .layout(&fo_tree)
-        .expect("Failed to layout Unicode document");
-
-    let renderer = PdfRenderer::new();
-    let pdf = renderer
-        .render(&area_tree)
-        .expect("Failed to render Unicode PDF");
+    let pdf = probe(&fo_tree);
 
     assert_eq!(pdf.pages.len(), 1);
 
-    let bytes = pdf.to_bytes().expect("Failed to serialize");
-    assert!(bytes.len() > 500);
+    assert_all_text(unicode_fo, &fo_tree);
 }

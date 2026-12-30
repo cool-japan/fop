@@ -1,0 +1,95 @@
+summary = """
+Spaces of nested blocks (XSL-FO 1.1, 4.2.5 and 4.3.1)."""
+
+[[check]]
+kind = "offset"
+from = "ONE"
+to = "TWO"
+dx = 0
+dy = 27
+derivation = "The parent of TWO has neither border nor padding: 12 + max(10, 4, 15)."
+
+[[check]]
+kind = "offset"
+from = "TWO"
+to = "THREE"
+dx = 0
+dy = 37
+derivation = "12 + max(25, 6, 12)."
+
+[[check]]
+kind = "fill"
+colour = "#dddddd"
+area = [20, 47, 280, 59]
+derivation = """
+The parent begins and ends with its child, the spaces are outside: 20 + 12 + 15 = 47,
+one line."""
+
+[[check]]
+kind = "offset"
+from = "THREE"
+to = "FOUR"
+dx = 0
+dy = 35
+derivation = """
+The padding separates 10 before the parent from 8 before the child: 12 + 10 + 5 + 8."""
+
+[[check]]
+kind = "fill"
+colour = "#ccddee"
+area = [20, 106, 280, 143]
+derivation = """
+THREE begins at 59 + 25 = 84. Padding box: 96 + 10 = 106 to 106 + 5 + 8 + 12 + 7 + 5."""
+
+[[check]]
+kind = "offset"
+from = "FOUR"
+to = "FIVE"
+dx = 0
+dy = 26
+derivation = """
+12 + 7 + 5, then the space with the higher precedence although it is smaller: 2, not 3."""
+
+[[check]]
+kind = "offset"
+from = "FIVE"
+to = "SIX"
+dx = 0
+dy = 24
+derivation = "Forced spaces add up and suppress the 30 of the parent: 12 + 4 + 8."
+
+[[check]]
+kind = "offset"
+from = "SIX"
+to = "SEVEN"
+dx = 0
+dy = 21
+derivation = "space-before does not apply to fo:wrapper: 12 + 9."
+
+[[check]]
+kind = "anchor"
+word = "SEVEN"
+left = 20
+baseline = 198.555
+derivation = "The sum: 20 + 27 + 37 + 35 + 26 + 24 + 21 = 190, and 8.555 to the baseline."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "EIGHT"
+baseline = 68.555
+derivation = """
+The 40 are retained, and with them all that follows: max(40, 10). 20 + 40 + 8.555."""
+
+[[check]]
+kind = "anchor"
+page = 3
+word = "NINE"
+baseline = 38.555
+derivation = """
+The 40 at the top of the page are discarded, the 10 are retained: 20 + 10 + 8.555."""
+
+[[check]]
+kind = "page-count"
+expect = 3
+derivation = "Two forced breaks."

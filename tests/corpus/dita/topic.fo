@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A topic with the idioms of the DITA-OT PDF plug-in. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Helvetica" font-size="10pt" line-height="12pt" writing-mode="lr" xml:lang="en">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="body-odd" page-width="400pt" page-height="400pt">
+      <fo:region-body margin-top="60pt" margin-bottom="60pt" margin-left="50pt" margin-right="50pt"/>
+      <fo:region-before region-name="odd-body-header" extent="60pt" display-align="before"/>
+    </fo:simple-page-master>
+    <fo:page-sequence-master master-name="body-sequence">
+      <fo:repeatable-page-master-alternatives>
+        <fo:conditional-page-master-reference master-reference="body-odd" odd-or-even="odd"/>
+        <fo:conditional-page-master-reference master-reference="body-odd" odd-or-even="even"/>
+      </fo:repeatable-page-master-alternatives>
+    </fo:page-sequence-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="body-sequence">
+    <fo:static-content flow-name="odd-body-header">
+      <fo:block start-indent="50pt" end-indent="50pt" space-before="20pt" space-before.conditionality="retain"
+          text-align-last="justify"><fo:retrieve-marker retrieve-class-name="current-header"/>
+        <fo:leader leader-pattern="space"/> <fo:inline font-weight="bold"><fo:page-number/></fo:inline></fo:block>
+    </fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block id="topic">
+        <fo:block font-size="14pt" line-height="18pt" font-weight="bold"><fo:marker
+            marker-class-name="current-header">Installing</fo:marker><fo:wrapper id="title"/><fo:inline>Installing</fo:inline></fo:block>
+        <fo:wrapper id="body"><fo:block space-before="0.6em">Wrapped paragraph</fo:block></fo:wrapper>
+        <fo:block start-indent="10pt + 5pt" space-before="12pt - 4pt">Computed</fo:block>
+        <fo:table table-layout="fixed" width="100%" space-before="10pt" start-indent="0pt">
+          <fo:table-column column-number="1" column-width="25%"/>
+          <fo:table-column column-number="2" column-width="75%"/>
+          <fo:table-body>
+            <fo:table-row>
+              <fo:table-cell start-indent="2pt" text-align="from-table-column()"><fo:block>Key</fo:block></fo:table-cell>
+              <fo:table-cell start-indent="2pt"><fo:block>Value</fo:block></fo:table-cell>
+            </fo:table-row>
+          </fo:table-body>
+        </fo:table>
+        <fo:table table-layout="fixed" width="100%" space-before="10pt">
+          <fo:table-body>
+            <fo:table-row>
+              <fo:table-cell><fo:block>Left</fo:block></fo:table-cell>
+              <fo:table-cell><fo:block>Right</fo:block></fo:table-cell>
+            </fo:table-row>
+          </fo:table-body>
+        </fo:table>
+      </fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

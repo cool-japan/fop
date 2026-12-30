@@ -1,0 +1,28 @@
+summary = """
+A property with an invalid value is treated as if it had not been given; the formatter
+should warn and continue."""
+
+[[check]]
+kind = "words"
+expect = "GOOD BADCOLOUR BADALIGN TYPO BADBORDER LAST"
+derivation = "Every block is painted."
+
+[[check]]
+kind = "style"
+word = "BADCOLOUR"
+colour = "#000000"
+derivation = "color falls back to the inherited value, black."
+
+[[check]]
+kind = "anchor"
+word = "BADALIGN"
+left = 20
+derivation = "text-align falls back to start."
+
+[[check]]
+kind = "offset"
+from = "GOOD"
+to = "LAST"
+dx = 0
+dy = 60
+derivation = "Five lines of 12pt: border-style falls back to none."

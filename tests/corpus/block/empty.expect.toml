@@ -1,0 +1,76 @@
+summary = """
+Blocks without content (XSL-FO 1.1, 4.2.5, rule 3d, and 4.3.1)."""
+
+[[check]]
+kind = "offset"
+from = "ONE"
+to = "TWO"
+dx = 0
+dy = 22
+derivation = "All four spaces are one sequence: 12 + 10, not 12 + 20 or 12 + 30."
+
+[[check]]
+kind = "offset"
+from = "TWO"
+to = "THREE"
+dx = 0
+dy = 26
+derivation = "White space that collapses is no content: 12 + max(14, 6)."
+
+[[check]]
+kind = "offset"
+from = "THREE"
+to = "FOUR"
+dx = 0
+dy = 12
+derivation = "Neither a wrapper nor an inline without content makes a line."
+
+[[check]]
+kind = "offset"
+from = "FOUR"
+to = "FIVE"
+dx = 0
+dy = 29
+derivation = "A block with padding is an area, also without content: 12 + 5 + 3 + 3 + 6."
+
+[[check]]
+kind = "fill"
+colour = "#dddddd"
+area = [17, 97, 283, 103]
+derivation = """
+FOUR begins at 20 + 22 + 26 + 12 = 80: 80 + 12 + 5 = 97, twice 3 high. The padding is
+outside of the indents: 20 - 3 to 280 + 3."""
+
+[[check]]
+kind = "offset"
+from = "FIVE"
+to = "SIX"
+dx = 0
+dy = 24
+derivation = "A no-break space is content: two lines."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "SEVEN"
+baseline = 28.555
+derivation = "The empty block and SEVEN are on the page after the break: 20 + 8.555."
+
+[[check]]
+kind = "words"
+page = 3
+expect = ""
+derivation = "The empty block between two breaks has a page of its own."
+
+[[check]]
+kind = "anchor"
+page = 4
+word = "EIGHT"
+baseline = 28.555
+derivation = "20 + 8.555."
+
+[[check]]
+kind = "page-count"
+expect = 4
+derivation = """
+Three breaks. The space around the last block is discarded at the end of the page."""

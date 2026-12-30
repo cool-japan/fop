@@ -1,28 +1,17 @@
 //! PDF outline (bookmarks) extraction from FO tree
 
 use super::document::{PdfOutline, PdfOutlineItem};
-use fop_core::{FoArena, FoNodeData, NodeId};
+use super::writer::{encode_uri, uri_function};
+use fop_core::style::FontStyle;
+use fop_core::{ComputedStyle, FoNodeData, FoTree, NodeId};
 use fop_types::Result;
 
 /// Extract PDF outline from FO tree
-///
-/// The FO tree alone does not say on which page an element is: every bookmark with
-/// an internal destination gets the first page. The bookmarks of a document that
-/// [`PdfRenderer::render_with_fo`](super::PdfRenderer::render_with_fo) renders
-/// have the right ones.
-pub fn extract_outline_from_fo_tree(fo_tree: &FoArena) -> Result<Option<PdfOutline>> {
-    extract_outline(fo_tree, &|_| Some(0))
-}
-
-/// Extract PDF outline from FO tree, with the index of the page of each `id` from `page_of`
-pub(super) fn extract_outline(
-    fo_tree: &FoArena,
-    page_of: &dyn Fn(&str) -> Option<usize>,
-) -> Result<Option<PdfOutline>> {
+pub fn extract_outline_from_fo_tree(fo_tree: &FoTree) -> Result<Option<PdfOutline>> {
     // Find the bookmark-tree element
     if let Some((root_id, _)) = fo_tree.root() {
         if let Some(bookmark_tree_id) = find_bookmark_tree(fo_tree, root_id) {
-            let items = extract_outline_items(fo_tree, bookmark_tree_id, page_of)?;
+            let items = extract_outline_items(fo_tree, bookmark_tree_id)?;
             if !items.is_empty() {
                 return Ok(Some(PdfOutline { items }));
             }
@@ -33,11 +22,11 @@ pub(super) fn extract_outline(
 }
 
 /// Find the bookmark-tree node in the FO tree
-fn find_bookmark_tree(fo_tree: &FoArena, node_id: NodeId) -> Option<NodeId> {
+fn find_bookmark_tree(fo_tree: &FoTree, node_id: NodeId) -> Option<NodeId> {
     let node = fo_tree.get(node_id)?;
 
     // Check if this is a bookmark-tree
-    if matches!(node.data, FoNodeData::BookmarkTree { .. }) {
+    if matches!(node.data, FoNodeData::BookmarkTree) {
         return Some(node_id);
     }
 
@@ -51,69 +40,72 @@ fn find_bookmark_tree(fo_tree: &FoArena, node_id: NodeId) -> Option<NodeId> {
     None
 }
 
-/// Extract outline items from the fo:bookmark children of a bookmark-tree or a bookmark
-fn extract_outline_items(
-    fo_tree: &FoArena,
-    parent_id: NodeId,
-    page_of: &dyn Fn(&str) -> Option<usize>,
-) -> Result<Vec<PdfOutlineItem>> {
+/// Weights from here on are bold; a reader has only one that is.
+const BOLD: u16 = 600;
+
+/// Extract the `fo:bookmark` children of a bookmark tree or bookmark.
+fn extract_outline_items(fo_tree: &FoTree, parent_id: NodeId) -> Result<Vec<PdfOutlineItem>> {
     let mut items = Vec::new();
-
     for child_id in fo_tree.children(parent_id) {
-        if let Some(node) = fo_tree.get(child_id) {
-            if let FoNodeData::Bookmark {
-                internal_destination,
-                external_destination,
-                ..
-            } = &node.data
-            {
-                items.push(PdfOutlineItem {
-                    title: extract_bookmark_title(fo_tree, child_id)?,
-                    page_index: internal_destination.as_deref().and_then(page_of),
-                    external_destination: external_destination.clone(),
-                    children: extract_outline_items(fo_tree, child_id, page_of)?,
-                });
-            }
-        }
+        let Some(FoNodeData::Bookmark {
+            internal_destination,
+            external_destination,
+            is_closed,
+        }) = fo_tree.get(child_id).map(|node| &node.data)
+        else {
+            continue;
+        };
+        let (title, style) = extract_bookmark_title(fo_tree, child_id);
+        items.push(PdfOutlineItem {
+            title,
+            page_index: None,
+            internal_destination: internal_destination.clone(),
+            external_destination: external_destination.as_deref().map(external_uri),
+            is_closed: *is_closed,
+            // Black is the colour without any.
+            color: style.map(|style| style.text.color),
+            is_bold: style.is_some_and(|style| style.font.weight >= BOLD),
+            is_italic: style.is_some_and(|style| style.font.style != FontStyle::Normal),
+            children: extract_outline_items(fo_tree, child_id)?,
+        });
     }
-
     Ok(items)
 }
 
-/// Extract the title text from a bookmark's bookmark-title child
-fn extract_bookmark_title(fo_tree: &FoArena, bookmark_id: NodeId) -> Result<String> {
-    let mut title = String::new();
-
-    for child_id in fo_tree.children(bookmark_id) {
-        if let Some(node) = fo_tree.get(child_id) {
-            if matches!(node.data, FoNodeData::BookmarkTitle { .. }) {
-                // Extract text from bookmark-title children
-                title = extract_text_content(fo_tree, child_id);
-                break;
-            }
-        }
-    }
-
-    if title.is_empty() {
-        title = "Untitled".to_string();
-    }
-
-    Ok(title)
+/// The URI in the value of `external-destination`: a uri-specification
+/// (XSL-FO 1.1, 5.11) or, as other processors accept it, a bare URI.
+fn external_uri(value: &str) -> String {
+    encode_uri(uri_function(value).unwrap_or(value).trim())
 }
 
-/// Extract text content from a node and its children
-fn extract_text_content(fo_tree: &FoArena, node_id: NodeId) -> String {
-    let mut text = String::new();
+/// The text and the style of the `fo:bookmark-title` of a bookmark.
+fn extract_bookmark_title(
+    fo_tree: &FoTree,
+    bookmark_id: NodeId,
+) -> (String, Option<&ComputedStyle>) {
+    let node = fo_tree.children(bookmark_id).into_iter().find(|&id| {
+        let node = fo_tree.get(id);
+        node.is_some_and(|node| matches!(node.data, FoNodeData::BookmarkTitle))
+    });
+    let title = node.map(|id| extract_text_content(fo_tree, id));
+    let title = title.filter(|title| !title.is_empty());
+    let style = node.and_then(|id| fo_tree.get(id)).map(|node| &*node.style);
+    (title.unwrap_or_else(|| "Untitled".to_string()), style)
+}
 
-    for child_id in fo_tree.children(node_id) {
-        if let Some(node) = fo_tree.get(child_id) {
-            if let FoNodeData::Text(content) = &node.data {
-                text.push_str(content);
-            }
+/// The text of a node and everything in it, white space collapsed.
+fn extract_text_content(fo_tree: &FoTree, node_id: NodeId) -> String {
+    fn collect(fo_tree: &FoTree, id: NodeId, text: &mut String) {
+        if let Some(FoNodeData::Text(content)) = fo_tree.get(id).map(|node| &node.data) {
+            text.push_str(content);
+        }
+        for child in fo_tree.children(id) {
+            collect(fo_tree, child, text);
         }
     }
-
-    text
+    let mut text = String::new();
+    collect(fo_tree, node_id, &mut text);
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -213,13 +205,14 @@ mod tests {
 
 #[cfg(test)]
 mod tests_outline_comprehensive {
-    use super::super::document::{PdfDocument, PdfOutline, PdfOutlineItem, PdfPage};
+    use super::super::document::by_hand::{ByHand, PdfPage};
+    use super::super::document::{PdfOutline, PdfOutlineItem};
     use super::*;
     use fop_core::FoTreeBuilder;
     use fop_types::Length;
     use std::io::Cursor;
 
-    fn parse_fo(xml: &'static str) -> fop_core::FoArena<'static> {
+    fn parse_fo(xml: &'static str) -> fop_core::FoTree {
         let cursor = Cursor::new(xml);
         let builder = FoTreeBuilder::new();
         builder.parse(cursor).expect("test: should succeed")
@@ -232,8 +225,8 @@ mod tests_outline_comprehensive {
         let item = PdfOutlineItem {
             title: "Introduction".to_string(),
             page_index: Some(0),
-            external_destination: None,
             children: vec![],
+            ..Default::default()
         };
         assert_eq!(item.title, "Introduction");
         assert_eq!(item.page_index, Some(0));
@@ -245,9 +238,9 @@ mod tests_outline_comprehensive {
     fn test_outline_item_external_destination() {
         let item = PdfOutlineItem {
             title: "External Link".to_string(),
-            page_index: None,
             external_destination: Some("https://example.com".to_string()),
             children: vec![],
+            ..Default::default()
         };
         assert!(item.page_index.is_none());
         assert_eq!(
@@ -261,8 +254,8 @@ mod tests_outline_comprehensive {
         let item = PdfOutlineItem {
             title: "Chapter".to_string(),
             page_index: Some(2),
-            external_destination: None,
             children: vec![],
+            ..Default::default()
         };
         let cloned = item.clone();
         assert_eq!(cloned.title, "Chapter");
@@ -343,13 +336,13 @@ mod tests_outline_comprehensive {
 
     #[test]
     fn test_outlines_dict_present_in_pdf_bytes() {
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         let outline = PdfOutline {
             items: vec![PdfOutlineItem {
                 title: "Only Chapter".to_string(),
                 page_index: Some(0),
-                external_destination: None,
                 children: vec![],
+                ..Default::default()
             }],
         };
         doc.set_outline(outline);
@@ -361,39 +354,41 @@ mod tests_outline_comprehensive {
 
     #[test]
     fn test_catalog_references_outlines() {
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         let outline = PdfOutline {
             items: vec![PdfOutlineItem {
                 title: "Intro".to_string(),
                 page_index: Some(0),
-                external_destination: None,
                 children: vec![],
+                ..Default::default()
             }],
         };
         doc.set_outline(outline);
         doc.add_page(PdfPage::new(Length::from_mm(210.0), Length::from_mm(297.0)));
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
-        // Catalog must reference /Outlines N 0 R
-        assert!(s.contains("/Outlines 4 0 R"));
+        let (_, rest) = s.split_once("/Outlines ").expect("test: catalog");
+        let (number, _) = rest.split_once(" 0 R").expect("test: reference");
+        let outline = format!("\n{number} 0 obj\n<<\n/Type /Outlines");
+        assert!(s.contains(&outline), "object {number}");
     }
 
     #[test]
     fn test_outline_title_appears_in_pdf_bytes() {
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         let outline = PdfOutline {
             items: vec![
                 PdfOutlineItem {
                     title: "Alpha Chapter".to_string(),
                     page_index: Some(0),
-                    external_destination: None,
                     children: vec![],
+                    ..Default::default()
                 },
                 PdfOutlineItem {
                     title: "Beta Chapter".to_string(),
                     page_index: Some(0),
-                    external_destination: None,
                     children: vec![],
+                    ..Default::default()
                 },
             ],
         };
@@ -410,20 +405,20 @@ mod tests_outline_comprehensive {
     #[test]
     fn test_outline_count_reflected_in_pdf() {
         // Two top-level items → /Count 2 in /Outlines root dict
-        let mut doc = PdfDocument::new();
+        let mut doc = ByHand::new();
         let outline = PdfOutline {
             items: vec![
                 PdfOutlineItem {
                     title: "Item A".to_string(),
                     page_index: Some(0),
-                    external_destination: None,
                     children: vec![],
+                    ..Default::default()
                 },
                 PdfOutlineItem {
                     title: "Item B".to_string(),
                     page_index: Some(0),
-                    external_destination: None,
                     children: vec![],
+                    ..Default::default()
                 },
             ],
         };
@@ -439,7 +434,7 @@ mod tests_outline_comprehensive {
 
     #[test]
     fn test_no_outline_no_outlines_in_catalog() {
-        let doc = PdfDocument::new();
+        let doc = ByHand::new();
         let bytes = doc.to_bytes().expect("test: should succeed");
         let s = String::from_utf8_lossy(&bytes);
         assert!(!s.contains("/Outlines 4 0 R"));
@@ -454,20 +449,20 @@ mod tests_outline_comprehensive {
                 PdfOutlineItem {
                     title: "A".to_string(),
                     page_index: Some(0),
-                    external_destination: None,
                     children: vec![],
+                    ..Default::default()
                 },
                 PdfOutlineItem {
                     title: "B".to_string(),
                     page_index: Some(1),
-                    external_destination: None,
                     children: vec![],
+                    ..Default::default()
                 },
                 PdfOutlineItem {
                     title: "C".to_string(),
                     page_index: Some(2),
-                    external_destination: None,
                     children: vec![],
+                    ..Default::default()
                 },
             ],
         };

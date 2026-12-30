@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The second column has room for three words on odd pages and for two on even ones. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="odd" page-width="130pt" page-height="76pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+    <fo:simple-page-master master-name="even" page-width="106pt" page-height="76pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+    <fo:page-sequence-master master-name="alternating">
+      <fo:repeatable-page-master-alternatives>
+        <fo:conditional-page-master-reference master-reference="odd" odd-or-even="odd"/>
+        <fo:conditional-page-master-reference master-reference="even" odd-or-even="even"/>
+      </fo:repeatable-page-master-alternatives>
+    </fo:page-sequence-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="alternating">
+    <fo:flow flow-name="xsl-region-body" font-family="Courier" font-size="10pt" line-height="12pt">
+      <fo:table table-layout="fixed" width="100%" orphans="1" widows="1">
+        <fo:table-column column-width="24pt"/>
+        <fo:table-column column-width="proportional-column-width(1)"/>
+        <fo:table-body>
+          <fo:table-row>
+            <fo:table-cell><fo:block>one two six ten odd</fo:block></fo:table-cell>
+            <fo:table-cell>
+              <fo:table table-layout="fixed" width="100%">
+                <fo:table-header>
+                  <fo:table-row><fo:table-cell><fo:block>hen hog</fo:block></fo:table-cell></fo:table-row>
+                </fo:table-header>
+                <fo:table-body>
+                  <fo:table-row><fo:table-cell><fo:block>ace act add age aid aim air ale all</fo:block></fo:table-cell></fo:table-row>
+                  <fo:table-row><fo:table-cell><fo:block>ant any</fo:block></fo:table-cell></fo:table-row>
+                </fo:table-body>
+              </fo:table>
+            </fo:table-cell>
+          </fo:table-row>
+        </fo:table-body>
+      </fo:table>
+      <fo:block>end</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

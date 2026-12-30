@@ -1,0 +1,130 @@
+summary = "Milestone M1 of finding sc-08: a letter as mail-merge systems produce it."
+
+[[check]]
+kind = "page-count"
+expect = 1
+derivation = "The text takes less than half of the page."
+
+[[check]]
+kind = "page-size"
+width = 612
+height = 792
+derivation = "8.5in by 11in."
+
+[[check]]
+kind = "anchor"
+word = "Jane"
+left = 72
+baseline = 118.56
+derivation = "Body top 36 + 72 = 108. Times 11pt in a 16pt line: (16 + 0.466 x 11) / 2 = 10.56."
+
+[[check]]
+kind = "offset"
+from = "Jane"
+to = "Springfield"
+dx = 0
+dy = 32
+derivation = "linefeed-treatment=\"preserve\" keeps the two line ends of the address."
+
+[[check]]
+kind = "anchor"
+word = "2025"
+right = 540
+baseline = 190.56
+derivation = "Right margin 612 - 72; three address lines of 16 and 24 of space above."
+
+[[check]]
+kind = "offset"
+from = "1"
+from_nth = 2
+to = "Re:"
+dy = 40
+derivation = "One line and 24pt."
+
+[[check]]
+kind = "style"
+word = "enquiry"
+font = "Times-Bold"
+size = 11
+derivation = "Set on the subject block."
+
+[[check]]
+kind = "style"
+word = "your"
+font = "Times-Italic"
+size = 11
+colour = "#000000"
+derivation = "Set on the inline."
+
+[[check]]
+kind = "same-line"
+expect = "Dear Ms Doe, thank you for your letter"
+begins = true
+derivation = """
+A no-break space separates the words like a blank, but the line may not end there. The
+paragraph is 636pt long, so it needs two lines of 468."""
+
+[[check]]
+kind = "anchor"
+word = "will"
+right = 540
+derivation = """
+A justified line ends at the right margin; the first line holds " great pleasure and
+will" and is 440.2pt long before stretching."""
+
+[[check]]
+kind = "offset"
+from = "Re:"
+to = "Dear"
+dx = 0
+dy = 28
+derivation = "Two lines of text; the subject line and 12pt of space above it."
+
+[[check]]
+kind = "offset"
+from = "Dear"
+to = "Yours"
+dx = 0
+dy = 56
+derivation = "Two lines of 16 and 24 of space."
+
+[[check]]
+kind = "offset"
+from = "Yours"
+to = "J."
+dx = 0
+dy = 64
+derivation = "One line and 48pt of space."
+
+[[check]]
+kind = "image"
+area = [72, 39.05, 144, 75.05]
+derivation = """
+line-stacking-strategy is max-height (7.16.6), so the line is the rectangle around the
+logo and the type with half-leading before and after it (4.5): (16 - 0.9 x 11) / 2 =
+3.05 below the top of the header at 36. Page margin 72, size 72 by 36."""
+
+[[check]]
+kind = "anchor"
+word = "Ltd"
+right = 540
+baseline = 46.56
+derivation = "Second column, right-aligned: the header is as wide as the body."
+
+[[check]]
+kind = "style"
+word = "Road"
+font = "Times-Roman"
+size = 8
+colour = "#666666"
+derivation = "Set on the block."
+
+[[check]]
+kind = "offset"
+from = "Sender"
+to = "1"
+to_nth = 1
+dy = 15.3
+derivation = """
+Both lines of the sender are 16pt high; the smaller type sits (0.466 x 3) / 2 = 0.70
+higher in its line."""

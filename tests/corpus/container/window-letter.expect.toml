@@ -1,0 +1,67 @@
+summary = "The address window of an envelope by absolute and fixed position (block-16)."
+
+[[check]]
+kind = "page-count"
+expect = 2
+derivation = "The second page begins with a break."
+
+[[check]]
+kind = "anchor"
+word = "Sender"
+left = 56.69
+baseline = 175.38
+derivation = """
+Fixed: from the edges of the page, not of its margins. 20mm = 56.69.
+The first zone ends at 45 + 17.7 = 62.7mm = 177.73, and its line of 8pt stands at its end:
+177.73 - 8 + (8 + 0.472 x 7) / 2 = 175.38."""
+
+[[check]]
+kind = "anchor"
+word = "Jane"
+left = 56.69
+baseline = 186.09
+derivation = "Below the first zone at 177.73. Courier 10pt in a 12pt line: (12 + 4.72) / 2 = 8.36."
+
+[[check]]
+kind = "anchor"
+word = "10115"
+left = 56.69
+baseline = 210.09
+derivation = "Two lines below: 186.09 + 24."
+
+[[check]]
+kind = "anchor"
+word = "Reference"
+left = 368.5
+baseline = 206.79
+derivation = """
+Absolute: from the edges of the body, which begins at 20 + 85 = 105mm and ends at 190mm.
+Top 105 - 35 = 70mm = 198.43, +8.36. Left 190 - 60 = 130mm = 368.50."""
+
+[[check]]
+kind = "anchor"
+word = "Date"
+left = 368.5
+baseline = 218.79
+derivation = "The next line."
+
+[[check]]
+kind = "anchor"
+word = "Subject"
+left = 56.69
+baseline = 306
+derivation = "The containers take no room in the flow: 105mm = 297.64, +8.36."
+
+[[check]]
+kind = "offset"
+from = "Subject"
+to = "Dear"
+dx = 0
+dy = 24
+derivation = "One line and 12pt of space."
+
+[[check]]
+kind = "words"
+page = 2
+expect = "Second page"
+derivation = "They stand on the page of their place in the flow only."

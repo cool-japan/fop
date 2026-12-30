@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Containers in the cells of a table: turned and aligned ones in a header that is repeated, with a link and page numbers of a later page, one that is broken with its row, and one that is upside down. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Courier" font-size="10pt" line-height="12pt">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="300pt" page-height="200pt" margin="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:table table-layout="fixed" width="200pt">
+        <fo:table-column column-width="100pt" number-columns-repeated="2"/>
+        <fo:table-header>
+          <fo:table-row>
+            <fo:table-cell>
+              <fo:block-container width="48pt" height="24pt" reference-orientation="90" background-color="#ffcc00">
+                <fo:block><fo:basic-link internal-destination="end">n<fo:page-number-citation ref-id="end"/></fo:basic-link></fo:block>
+              </fo:block-container>
+            </fo:table-cell>
+            <fo:table-cell>
+              <fo:block-container height="24pt" display-align="after">
+                <fo:block>Page <fo:page-number/> of <fo:page-number-citation ref-id="end"/></fo:block>
+              </fo:block-container>
+            </fo:table-cell>
+          </fo:table-row>
+        </fo:table-header>
+        <fo:table-body>
+          <fo:table-row>
+            <fo:table-cell><fo:block>r1</fo:block></fo:table-cell>
+            <fo:table-cell>
+              <fo:block-container><fo:block>a1</fo:block><fo:block>b1</fo:block><fo:block>c1</fo:block></fo:block-container>
+            </fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:table-cell><fo:block>r2</fo:block></fo:table-cell>
+            <fo:table-cell>
+              <fo:block-container><fo:block>a2</fo:block><fo:block>b2</fo:block><fo:block>c2</fo:block></fo:block-container>
+            </fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:table-cell><fo:block>r3</fo:block></fo:table-cell>
+            <fo:table-cell>
+              <fo:block-container><fo:block>a3</fo:block><fo:block>b3</fo:block><fo:block>c3</fo:block></fo:block-container>
+            </fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:table-cell><fo:block>r4</fo:block></fo:table-cell>
+            <fo:table-cell>
+              <fo:block-container background-color="#99ccff"><fo:block>a4</fo:block><fo:block>b4</fo:block><fo:block>c4</fo:block></fo:block-container>
+            </fo:table-cell>
+          </fo:table-row>
+          <fo:table-row>
+            <fo:table-cell>
+              <fo:block-container width="60pt" height="36pt" reference-orientation="180"><fo:block>down</fo:block></fo:block-container>
+            </fo:table-cell>
+            <fo:table-cell>
+              <fo:block-container id="end"><fo:block>end</fo:block></fo:block-container>
+            </fo:table-cell>
+          </fo:table-row>
+        </fo:table-body>
+      </fo:table>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

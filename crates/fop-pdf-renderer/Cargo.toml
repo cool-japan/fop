@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
-description = "Pure Rust PDF-to-image renderer for fop"
+description = "PDF reader and rasterizer in Rust, made to verify the output of the fop XSL-FO processor"
 documentation = "https://docs.rs/fop-pdf-renderer"
 license.workspace = true
 repository.workspace = true
@@ -13,18 +13,19 @@ readme = "README.md"
 categories = ["rendering", "graphics"]
 keywords = ["pdf", "renderer", "rasterizer", "image"]
 
+[lints]
+workspace = true
+
 [dependencies]
 thiserror = { workspace = true }
 log = { workspace = true }
+fop-types = { workspace = true }
 oxiarc-deflate = { workspace = true }
-ttf-parser = { workspace = true }
-png = { workspace = true }
-jpeg-decoder = { workspace = true }
+oxiarc-jpeg = { workspace = true }
+oxiarc-png = { workspace = true }
+read-fonts = { workspace = true }
 tiny-skia = { workspace = true }
 
 [[bin]]
 name = "fop-render-pdf"
 path = "src/bin/fop_render_pdf.rs"
-
-[dev-dependencies]
-env_logger = { workspace = true }

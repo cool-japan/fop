@@ -1,0 +1,76 @@
+summary = """
+orphans and widows, which are 2 by default (XSL-FO 1.1, 7.20.6 and 7.20.7)."""
+
+[[check]]
+kind = "words"
+page = 1
+expect = "ALFA BRAVO CHARLIE DELTA"
+derivation = "Five lines fit the body of 60pt. The fifth would be a single orphan."
+
+[[check]]
+kind = "words"
+page = 2
+expect = "ABSURDITY BACTERIAL CACOPHONY DANGEROUS"
+derivation = "A word is 54pt wide, a line 60pt: a line for each word. None is left on page 1."
+
+[[check]]
+kind = "words"
+page = 3
+expect = "ECHO FOXTROT GOLF"
+derivation = "Of three lines one or two would be alone."
+
+[[check]]
+kind = "words"
+page = 4
+expect = "ECCENTRIC FABRICATE GALLANTRY"
+derivation = "The whole block is on the next page."
+
+[[check]]
+kind = "words"
+page = 5
+expect = "HABITUATE IGNORANCE JUDICIARY KNOWLEDGE"
+derivation = "Five lines fit, but the sixth would be a single widow."
+
+[[check]]
+kind = "words"
+page = 6
+expect = "LABYRINTH MACHINERY"
+derivation = "Two widows."
+
+[[check]]
+kind = "words"
+page = 7
+expect = "HOTEL INDIA JULIET KILO NARRATIVE"
+derivation = "One orphan is allowed, and the page is full."
+
+[[check]]
+kind = "words"
+page = 8
+expect = "OBJECTIVE"
+derivation = "One widow is allowed."
+
+[[check]]
+kind = "words"
+page = 9
+expect = "LIMA MIKE NOVEMBER"
+derivation = "There is place for two lines, but not for three orphans."
+
+[[check]]
+kind = "words"
+page = 10
+expect = "PALATABLE QUADRUPLE RADIATION SABOTEURS TANGERINE"
+derivation = "All five lines fit the next page."
+
+[[check]]
+kind = "page-count"
+expect = 10
+derivation = "Five groups of two pages each."
+
+[[check]]
+kind = "offset"
+page = 6
+from = "LABYRINTH"
+to = "MACHINERY"
+dx = 0
+dy = 12
+derivation = "Lines after the page break are 12pt apart, too."

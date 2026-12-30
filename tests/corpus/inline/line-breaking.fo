@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Paragraphs of equally wide words break where the width runs out. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="300pt" page-height="200pt"
+        margin-top="20pt" margin-bottom="20pt" margin-left="20pt" margin-right="20pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt">w01 w02 w03 w04 w05 w06 w07 w08 w09 w10
+        w11 w12 w13 w14 w15 w16 w17 w18 w19 w20
+        w21 w22 w23 w24 w25 w26 w27 w28 w29 w30</fo:block>
+      <fo:block font-family="Times" font-size="10pt" line-height="12pt">t01 t02 t03 t04 t05 t06 t07 t08 t09 t10
+        t11 t12 t13 t14 t15 t16 t17 t18 t19 t20</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

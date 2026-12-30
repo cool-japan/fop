@@ -1,10 +1,10 @@
 //! Visual regression tests
 //!
 //! These tests verify that the rendered output stays consistent across code changes.
-//! They use AreaTree serialization as a structural snapshot and PDF byte-count bounds
-//! as a proxy for rendering consistency.
+//! They read the PDF files again, and use bounds for the size of the files.
 
-use super::{process_fo_document, validate_pdf_bytes};
+use super::{probe, process_fo_document, validate_pdf_bytes, words};
+use fop_core::FoTreeBuilder;
 
 /// A simple one-page document for regression baseline
 const BASELINE_FO: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -37,48 +37,24 @@ const BASELINE_FO: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
   </fo:page-sequence>
 </fo:root>"##;
 
+/// The baseline of the first line is at 20mm + (14.4 + 0.511 * 12) / 2, since the ascender
+/// and the descender of Helvetica are 0.718 and -0.207 em (XSL-FO 1.1, 4.5).
 #[test]
-fn regression_area_tree_structure() {
-    use fop_core::FoTreeBuilder;
-    use fop_layout::LayoutEngine;
-    use std::io::Cursor;
-
-    let fo_tree = FoTreeBuilder::new()
-        .parse(Cursor::new(BASELINE_FO.as_bytes()))
-        .expect("FO parsing should succeed");
-
-    let area_tree = LayoutEngine::new()
-        .layout(&fo_tree)
-        .expect("Layout should succeed");
-
-    let serialized = area_tree.serialize();
-
-    // Structural assertions: should have a Page area at root
-    assert!(
-        serialized.contains("Page"),
-        "Area tree must contain a Page area: {}",
-        serialized
-    );
-
-    // Should have at least one Block area
-    assert!(
-        serialized.contains("Block"),
-        "Area tree must contain Block areas: {}",
-        serialized
-    );
-
-    // Should have text content
-    assert!(
-        serialized.contains("Visual regression"),
-        "Area tree must contain the first text block"
-    );
-
-    // Page geometry: A4 = 595.28 x 841.89 pt (within 1pt tolerance)
-    assert!(
-        serialized.contains("595.") || serialized.contains("594."),
-        "A4 page width should be ~595pt: {}",
-        serialized
-    );
+fn regression_page_structure() {
+    let fo_tree = FoTreeBuilder::new().parse_str(BASELINE_FO);
+    let found = probe(&fo_tree.expect("FO parsing should succeed"));
+    assert_eq!(found.pages.len(), 1);
+    let page = &found.pages[0];
+    // A4
+    assert!((page.width - 595.276).abs() < 0.01, "{}", page.width);
+    assert!((page.height - 841.89).abs() < 0.01, "{}", page.height);
+    let text = "Visual regression test baseline document. This document is used";
+    assert!(words(&found).starts_with(text), "{}", words(&found));
+    let margin = 20.0 / 25.4 * 72.0;
+    let first = &page.words[0];
+    assert!((first.x0 - margin).abs() < 0.01, "{first:?}");
+    let baseline = margin + (14.4 + 0.511 * 12.0) / 2.0;
+    assert!((first.baseline - baseline).abs() < 0.02, "{first:?}");
 }
 
 #[test]
@@ -103,7 +79,6 @@ fn regression_pdf_output_size() {
 #[test]
 fn regression_page_count_stable() {
     // A document with two fo:page-sequence elements should produce exactly 2 pages.
-    // Each fo:page-sequence maps to one Page area in the area tree.
     let fo_input = r##"<?xml version="1.0" encoding="UTF-8"?>
 <fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
   <fo:layout-master-set>
@@ -126,26 +101,13 @@ fn regression_page_count_stable() {
   </fo:page-sequence>
 </fo:root>"##;
 
-    use fop_core::FoTreeBuilder;
-    use fop_layout::LayoutEngine;
-    use std::io::Cursor;
-
-    let fo_tree = FoTreeBuilder::new()
-        .parse(Cursor::new(fo_input.as_bytes()))
-        .expect("FO parsing should succeed");
-
-    let area_tree = LayoutEngine::new()
-        .layout(&fo_tree)
-        .expect("Layout should succeed");
-
-    let serialized = area_tree.serialize();
-
-    // Count occurrences of "Page (" in the serialized output
-    let page_count = serialized.matches("Page (").count();
+    let fo_tree = FoTreeBuilder::new().parse_str(fo_input);
+    let found = probe(&fo_tree.expect("FO parsing should succeed"));
+    let pages: Vec<usize> = found.pages.iter().map(|page| page.words.len()).collect();
     assert_eq!(
-        page_count, 2,
-        "Document with two page-sequences should have exactly 2 pages, got: {}",
-        page_count
+        pages,
+        [3, 3],
+        "a page with three words for each page-sequence"
     );
 }
 
@@ -153,7 +115,7 @@ fn regression_page_count_stable() {
 fn regression_benchmark_rendering_speed() {
     // Measures that a moderately complex document renders within a reasonable time.
     // This is a soft benchmark: it catches catastrophic performance regressions.
-    use std::time::Instant;
+    use crate::cpu_time::CpuTime;
 
     // Build a document with 50 paragraphs
     let mut fo_blocks = String::new();
@@ -184,18 +146,12 @@ fn regression_benchmark_rendering_speed() {
         fo_blocks
     );
 
-    let start = Instant::now();
+    let start = CpuTime::start();
 
     let pdf_bytes = process_fo_document(&fo_input).expect("PDF generation should succeed");
 
-    let elapsed = start.elapsed();
-
-    // Should render within 5 seconds even on slow CI machines
-    assert!(
-        elapsed.as_secs() < 5,
-        "Rendering 50 paragraphs should complete in under 5s, took {:?}",
-        elapsed
-    );
+    // Without the time in which other programs have the processor
+    start.assert_below(5);
 
     assert!(!pdf_bytes.is_empty(), "PDF output should not be empty");
 }
@@ -611,60 +567,39 @@ fn test_issue_1_namespace_inheritance_pdf_roundtrip() {
     );
 }
 
+/// The packet can come from the caller instead of the document. The second document has a
+/// font besides Helvetica, which every file has.
 #[test]
-fn test_simple_builder_xmp_roundtrip_via_pdf_renderer_fast_path() {
-    use fop_pdf_renderer::PdfRenderer;
-    use fop_render::pdf::simple::{BuiltinFont, SimpleDocumentBuilder};
+fn xmp_metadata_of_the_caller_is_in_the_file() {
+    let packet = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:RDF><rdf:Description rdf:about=""><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Audit Log Q2</rdf:li></rdf:Alt></dc:title><dc:creator><rdf:Bag><rdf:li>Compliance</rdf:li></rdf:Bag></dc:creator></rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    for weight in ["normal", "bold"] {
+        let document = format!(
+            r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page"><fo:region-body/></fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block font="{weight} 12pt Helvetica">Report data</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>"#
+        );
+        let document = fop_core::FoTreeBuilder::new().parse_str(&document);
+        let document = document.expect("test: a document");
+        let renderer = fop_render::PdfRenderer::new();
+        let mut settings = renderer.document(&document);
+        settings.set_xmp_metadata(packet.to_string());
+        let file = renderer.convert_with(settings, &document);
+        let file = file.expect("test: a file");
 
-    let xmp_payload = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:RDF><rdf:Description rdf:about=""><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Audit Log Q2</rdf:li></rdf:Alt></dc:title><dc:creator><rdf:Bag><rdf:li>Compliance</rdf:li></rdf:Bag></dc:creator></rdf:Description></rdf:RDF></x:xmpmeta>"#;
-
-    let mut b = SimpleDocumentBuilder::new("Audit Log Q2");
-    b.set_xmp_metadata(xmp_payload);
-    // Helvetica only → fast path
-    b.text("Report data", 12.0, 72.0, 720.0, BuiltinFont::Helvetica);
-    let bytes = b.save();
-
-    let renderer = PdfRenderer::from_bytes(&bytes).expect("fast-path PDF should parse");
-    assert!(renderer.page_count() > 0, "should have at least one page");
-
-    let xmp = renderer
-        .extract_xmp_metadata()
-        .expect("fast-path PDF should have XMP metadata");
-    assert!(
-        xmp.contains("<x:xmpmeta"),
-        "XMP should contain <x:xmpmeta; got: {xmp:?}"
-    );
-    assert!(
-        xmp.contains("Audit Log Q2") || xmp.contains("Compliance"),
-        "XMP should contain payload content; got: {xmp:?}"
-    );
-}
-
-#[test]
-fn test_simple_builder_xmp_roundtrip_via_pdf_renderer_slow_path() {
-    use fop_pdf_renderer::PdfRenderer;
-    use fop_render::pdf::simple::{BuiltinFont, SimpleDocumentBuilder};
-
-    let xmp_payload = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/"><rdf:RDF><rdf:Description rdf:about=""><dc:title><rdf:Alt><rdf:li xml:lang="x-default">Audit Log Q2</rdf:li></rdf:Alt></dc:title><dc:creator><rdf:Bag><rdf:li>Compliance</rdf:li></rdf:Bag></dc:creator></rdf:Description></rdf:RDF></x:xmpmeta>"#;
-
-    let mut b = SimpleDocumentBuilder::new("Audit Log Q2");
-    b.set_xmp_metadata(xmp_payload);
-    // HelveticaBold → slow path
-    b.text("Report data", 12.0, 72.0, 720.0, BuiltinFont::HelveticaBold);
-    let bytes = b.save();
-
-    let renderer = PdfRenderer::from_bytes(&bytes).expect("slow-path PDF should parse");
-    assert!(renderer.page_count() > 0, "should have at least one page");
-
-    let xmp = renderer
-        .extract_xmp_metadata()
-        .expect("slow-path PDF should have XMP metadata");
-    assert!(
-        xmp.contains("<x:xmpmeta"),
-        "XMP should contain <x:xmpmeta; got: {xmp:?}"
-    );
-    assert!(
-        xmp.contains("Audit Log Q2") || xmp.contains("Compliance"),
-        "XMP should contain payload content; got: {xmp:?}"
-    );
+        let reader = fop_pdf_renderer::PdfRenderer::from_bytes(&file).expect("test: readable");
+        assert_eq!(reader.page_count(), 1);
+        let text = reader.extract_text(0).expect("test: text");
+        assert_eq!(text.trim(), "Report data");
+        let found = reader.extract_xmp_metadata().expect("test: a packet");
+        for part in ["<x:xmpmeta", "Audit Log Q2", "Compliance"] {
+            assert!(found.contains(part), "{part:?} is not in {found:?}");
+        }
+    }
 }

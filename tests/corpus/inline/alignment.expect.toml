@@ -1,0 +1,31 @@
+summary = "text-align and text-align-last (XSL-FO 1.1, 7.16.9 and 7.16.10)."
+
+[[check]]
+kind = "anchor"
+word = "LEFT"
+left = 20
+derivation = "start is the left edge for lr-tb."
+
+[[check]]
+kind = "anchor"
+word = "CENTRED"
+centre = 150
+derivation = "Middle of 20..280."
+
+[[check]]
+kind = "anchor"
+word = "RIGHT"
+right = 280
+derivation = "The line ends at the right edge."
+
+[[check]]
+kind = "anchor"
+word = "BOTH"
+left = 20
+derivation = "A justified last line starts at the left edge."
+
+[[check]]
+kind = "anchor"
+word = "edges"
+right = 280
+derivation = "A justified last line ends at the right edge."

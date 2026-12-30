@@ -1,0 +1,88 @@
+summary = "Block-containers with heights, turns, clipping and positions in each other (block-16)."
+
+[[check]]
+kind = "page-count"
+expect = 2
+derivation = "196 of 200pt on the first page, and one break."
+
+[[check]]
+kind = "anchor"
+word = "centre"
+left = 50
+baseline = 82.36
+derivation = "In the middle of 50 to 110: 50 + (60 - 12) / 2 = 74. Courier 10pt in a 12pt line: +8.36."
+
+[[check]]
+kind = "anchor"
+word = "up"
+left = 58.36
+baseline = 170
+derivation = """
+The container is from (50, 110) to (150, 170). A quarter turn counter-clockwise: lines run
+up from its lower edge, and the first is at its left edge: 50 + 8.36. The baseline of a
+turned word is given by its start."""
+
+[[check]]
+kind = "anchor"
+word = "end"
+left = 70.36
+baseline = 128
+derivation = "The second line, 50 + 12 + 8.36. It ends at the upper edge: 110 + 3 x 6."
+
+[[check]]
+kind = "anchor"
+word = "half"
+left = 80
+right = 104
+baseline = 161.64
+derivation = """
+Inside of the outer container, (x, y) is at (50 + y, 170 - x) of the page. The inner one is
+from (0, 24) to (36, 54) there, and its (u, v) at (v, 54 - u). The word starts at u = 0,
+v = 8.36, which is (8.36, 54) and so (104, 161.64). It is 24 long and runs to the left."""
+
+[[check]]
+kind = "anchor"
+word = "down"
+right = 170
+baseline = 201.64
+derivation = "From (50, 170) to (170, 210), turned by a half: from the right edge, 8.36 above the lower one."
+
+[[check]]
+kind = "anchor"
+word = "right"
+left = 89.64
+baseline = 210
+derivation = "From (50, 210) to (98, 246), turned clockwise: down from the upper edge, 8.36 from the right one."
+
+[[check]]
+kind = "fill"
+page = 2
+colour = "#ffcc00"
+area = [50, 50, 140, 74]
+derivation = "The container is 90 by 24pt and cuts off the last 12 of the 36pt of the one inside."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "after"
+left = 50
+baseline = 82.36
+derivation = "The container is 24pt high whatever is in it: 50 + 24 + 8.36."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "low"
+left = 50
+baseline = 112.36
+derivation = """
+The container is from (50, 86) to (250, 146). Half of its height is 30, and the line stands
+at the end of that: 86 + 30 - 12 + 8.36."""
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "inner"
+left = 180
+baseline = 136.36
+derivation = "From the edges of the container around it: 250 - 10 - 60 and 146 - 6 - 12 + 8.36."

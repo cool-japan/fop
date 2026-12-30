@@ -1,1058 +1,474 @@
-//! Apache FOP Command-Line Interface
-//!
-//! This is the main entry point for the FOP CLI tool that converts
-//! XSL-FO documents to PDF format.
+//! The `fop` command: converts XSL-FO documents to PDF and other formats.
 
+mod apache_args;
 mod cli;
-mod progress;
+mod error;
+mod job;
+mod output;
+mod render;
+mod report;
+mod session;
+mod settings;
+mod signals;
+mod verify;
 
-use anyhow::{Context, Result};
 use clap::Parser;
-use cli::Cli;
-use console::style;
-use fop_core::FoTreeBuilder;
-use fop_layout::LayoutEngine;
-use fop_render::{EncryptionAlgorithm, PdfPermissions, PdfSecurity};
-use fop_render::{
-    ParallelRenderer, PdfCompliance, PdfRenderer, PdfValidator, PsRenderer, RasterFormat,
-    RasterRenderer, SvgRenderer, TextRenderer,
-};
-use log::{debug, error, info};
-use progress::{ProcessingStats, ProgressReporter};
-use std::fs;
-use std::io::{self, Cursor, Read as _, Write as _};
+use fop::Format;
+#[cfg(feature = "xslt")]
+use fop::Stylesheet;
+#[cfg(feature = "xslt")]
+use fop_context::Resource;
+#[cfg(feature = "xslt")]
+use fop_render::OutputFile;
+use fop_render::PdfCompliance;
+use std::ffi::OsString;
+use std::io;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
-use std::process::Command;
+use std::sync::Arc;
 use std::time::Instant;
 
+use cli::Cli;
+use error::{CliError, CliResult, ErrorContext, ErrorKind};
+#[cfg(feature = "xslt")]
+use job::Input;
+use job::{Job, Location};
+use output::Finished;
+use report::{Reporter, Stats, ValidationReport, Verbosity};
+use session::{Document, EventLog, Session};
+
 fn main() {
-    // Parse command-line arguments
-    let cli = Cli::parse();
-
-    // Initialize logging based on verbosity
-    init_logging(&cli);
-
-    // Run the application and handle errors
-    if let Err(err) = run(cli) {
-        error!("Error: {}", err);
-
-        // Print error chain
-        if let Some(cause) = err.source() {
-            eprintln!("\nCaused by:");
-            for (i, e) in std::iter::successors(Some(cause), |e| e.source()).enumerate() {
-                eprintln!("  {}: {}", i, e);
-            }
+    let code = match start() {
+        Ok(()) => 0,
+        Err(error) => {
+            print_error(&error);
+            signals::exit_code().unwrap_or(error.kind.exit_code())
         }
+    };
+    std::process::exit(code);
+}
 
-        std::process::exit(1);
+/// Print an error, whatever the log level is.
+fn print_error(error: &CliError) {
+    if error.broken_pipe {
+        return;
+    }
+    report::message(format_args!("Error: {}", error.message()));
+    let causes = error.causes();
+    if !causes.is_empty() {
+        report::message("\nCaused by:");
+        for (i, cause) in causes.iter().enumerate() {
+            report::message(format_args!("  {i}: {cause}"));
+        }
+    }
+    if error.kind == ErrorKind::Usage {
+        report::message("\nFor more information, try 'fop --help'.");
     }
 }
 
-/// Initialize logging system
-fn init_logging(cli: &Cli) {
-    let log_level = if cli.is_verbose() { "debug" } else { "info" };
+/// Read the command line and run the job that it describes.
+fn start() -> CliResult<()> {
+    let mut args = std::env::args_os();
+    let program = args.next().unwrap_or_else(|| "fop".into());
+    let args = apache_args::translate(args.collect()).map_err(CliError::usage)?;
+    let args: Vec<OsString> = std::iter::once(program).chain(args).collect();
+    let cli = Cli::parse_from(args);
 
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(log_level))
-        .format_timestamp(None)
-        .format_module_path(false)
-        .init();
-}
-
-/// Main application logic
-fn run(cli: Cli) -> Result<()> {
-    let start_time = Instant::now();
-
-    // Validate arguments
-    cli.validate().context("Invalid command-line arguments")?;
-
-    // Handle --version flag
     if cli.show_version {
-        print_version_info();
+        print_version();
         return Ok(());
     }
 
-    // Print banner
-    if !cli.is_quiet() && !cli.is_stdout() {
-        print_banner();
+    let verbosity = if cli.quiet {
+        Verbosity::Quiet
+    } else if cli.debug {
+        Verbosity::Debug
+    } else if cli.verbose {
+        Verbosity::Verbose
+    } else {
+        Verbosity::Normal
+    };
+    report::init_logging(verbosity);
+    let reporter = Reporter::new(verbosity == Verbosity::Quiet, cli.no_progress);
+    let report_to_stdout = (cli.output_format == "json").then(|| !cli.names_stdout());
+    let job = Job::new(cli).inspect_err(|error| {
+        // Mistakes on the command line are for people. That a file is missing is not one.
+        if let (Some(to_stdout), ErrorKind::Io) = (report_to_stdout, error.kind) {
+            let text = report::json_report(Some(error), None, None, &[]);
+            if to_stdout {
+                report::result(text);
+            } else {
+                report::message(text);
+            }
+        }
+    })?;
+
+    if let Err(error) = signals::listen() {
+        log::warn!("Ctrl-C and SIGTERM end the program without removing temporary files: {error}");
     }
 
-    // Get effective input file
-    let input = cli
-        .get_input()
-        .ok_or_else(|| anyhow::anyhow!("No input file specified"))?;
+    let mut validation = None;
+    let events = Arc::new(EventLog::new(job.abort_on, verbosity == Verbosity::Quiet));
+    let result = panic::catch_unwind(AssertUnwindSafe(|| {
+        run(&job, reporter, &events, &mut validation)
+    }))
+    // The panic message itself is already on stderr.
+    .unwrap_or_else(|_| {
+        Err(CliError::internal(
+            "Internal error; please report it together with the document",
+        ))
+    });
 
-    // Create progress reporter (disable for stdout output to avoid mixing)
-    let show_progress = cli.show_progress() && !cli.is_stdout();
-    let mut progress = ProgressReporter::new(show_progress);
-    let mut stats = ProcessingStats::new();
-
-    // If XSLT transformation is needed, perform it first
-    let input_data = if cli.needs_xslt_transform() {
-        perform_xslt_transform(&cli, &mut progress, &mut stats)?
-    } else if cli.is_stdin() {
-        // Read from stdin
-        progress.start_phase("Reading from stdin...");
-        let phase_start = Instant::now();
-
-        let mut data = Vec::new();
-        io::stdin()
-            .read_to_end(&mut data)
-            .context("Failed to read from stdin")?;
-
-        stats.input_size = data.len() as u64;
-        debug!("Read {} bytes from stdin", data.len());
-        progress.finish_phase(
-            &format!("Read from stdin ({} bytes)", data.len()),
-            phase_start.elapsed(),
+    if job.json {
+        let stats = result.as_ref().ok().filter(|_| job.stats);
+        let text = report::json_report(
+            result.as_ref().err(),
+            validation.as_ref(),
+            stats,
+            &events.take(),
         );
+        if job.writes_to_stdout() {
+            report::message(text);
+        } else {
+            report::result(text);
+        }
+    }
+    result.map(|_| ())
+}
 
-        data
-    } else {
-        // Phase 1: Read input file
-        progress.start_phase("Reading input file...");
-        let phase_start = Instant::now();
+/// Convert one document.
+fn run(
+    job: &Job,
+    mut reporter: Reporter,
+    events: &Arc<EventLog>,
+    validation: &mut Option<ValidationReport>,
+) -> CliResult<Stats> {
+    let start = Instant::now();
+    let mut stats = Stats::default();
+    let session = Session::start(job, Arc::clone(events))?;
 
-        let data = fs::read(input)
-            .with_context(|| format!("Failed to read input file: {}", input.display()))?;
+    reporter.banner();
+    let prepare = |target: Option<&Location>| {
+        let Some(path) = target.and_then(Location::file) else {
+            return Ok(None);
+        };
+        job::check_output_directory(path)?;
+        output::output_file(path).map(Some)
+    };
+    let output_file = prepare(job.output.as_ref().map(|output| &output.target))?;
+    let fo_file = prepare(job.fo_output.as_ref())?;
+    let reported = session.job.report_findings();
+    reported.map_err(|error| session.error(error))?;
+    job.input.check_files()?;
 
-        stats.input_size = data.len() as u64;
+    let fo = read_input(job, &session, &mut reporter, &mut stats)?;
+    #[cfg(feature = "xslt")]
+    if let Document::Transformed(document) = &fo {
+        save_fo(job, document, fo_file, &session, &mut reporter, &mut stats)?;
+    }
+    #[cfg(not(feature = "xslt"))]
+    drop(fo_file);
 
-        debug!("Read {} bytes from {}", data.len(), input.display());
-        progress.finish_phase(
-            &format!("Read input file: {}", input.display()),
-            phase_start.elapsed(),
-        );
+    let name = match job.input.location() {
+        Location::Standard => "from stdin".to_string(),
+        Location::File(path) => path.display().to_string(),
+    };
+    reporter.start_phase("Parsing XSL-FO document...");
+    let phase = Instant::now();
+    let fo_tree = session.parse(&fo, &name)?;
+    drop(fo);
+    stats.nodes = fo_tree.len();
+    stats.parse = phase.elapsed();
+    reporter.finish_phase(
+        &format!("Parsed FO tree ({} nodes)", stats.nodes),
+        stats.parse,
+    );
 
-        data
+    let Some(output) = &job.output else {
+        if job.fo_output.is_some() {
+            stats.total = start.elapsed();
+            reporter.info(format_args!(
+                "Success: {} saved in {}",
+                report::format_bytes(stats.output_size),
+                report::format_duration(stats.total)
+            ));
+            if job.stats && !job.json {
+                reporter.info(stats.to_text());
+            }
+            return Ok(stats);
+        }
+        // Each warning is shown already; the JSON report repeats them.
+        let found = session.check_references(&fo_tree)?;
+        let warnings = &fo_tree.diagnostics;
+        let count = warnings.len() + found.len();
+        *validation = Some(ValidationReport {
+            status: if count == 0 { "valid" } else { "warning" },
+            issues: warnings
+                .iter()
+                .map(ToString::to_string)
+                .chain(found)
+                .collect(),
+        });
+        stats.total = start.elapsed();
+        if !job.json {
+            // This is the result of the run, not a message about its progress.
+            if !reporter.is_quiet() {
+                match count {
+                    0 => report::result("Document is valid (parsed without errors)"),
+                    count => report::result(format_args!(
+                        "Document can be processed, with {count} warning(s)"
+                    )),
+                }
+            }
+            if job.stats {
+                reporter.info(stats.to_text());
+            }
+        }
+        return Ok(stats);
     };
 
-    // Phase 2: Parse XSL-FO document
-    progress.start_phase("Parsing XSL-FO document...");
-    let phase_start = Instant::now();
-
-    let builder = FoTreeBuilder::new();
-    let cursor = Cursor::new(&input_data);
-
-    let arena = builder
-        .parse(cursor)
-        .context("Failed to parse XSL-FO document")?;
-
-    stats.nodes_parsed = arena.len();
-    stats.parse_duration = phase_start.elapsed();
-
-    info!("Parsed {} FO nodes", stats.nodes_parsed);
-    progress.finish_phase(
-        &format!("Parsed FO tree ({} nodes)", stats.nodes_parsed),
-        stats.parse_duration,
+    let format = output.format;
+    reporter.start_phase(&format!("Laying out and writing {}...", format.name()));
+    let phase = Instant::now();
+    let conversion = session.job.finish(session.job.conversion(job.base.clone()));
+    let conversion = conversion.map_err(|error| session.error(error))?;
+    let (finished, written) =
+        render::convert(job, output, &fo_tree, &conversion, output_file, &session)?;
+    stats.output_size = written.bytes;
+    stats.pages = written.pages;
+    stats.areas = written.areas;
+    stats.render = written.render;
+    // With several threads they overlap.
+    stats.layout = phase.elapsed().saturating_sub(written.render);
+    reporter.finish_phase(
+        &format!("Layout complete ({} areas)", stats.areas),
+        stats.layout,
+    );
+    reporter.finish_phase(
+        &format!("{} rendered ({} pages)", format.name(), stats.pages),
+        stats.render,
     );
 
-    // If validation-only mode, stop here
-    if cli.validate_only {
-        if !cli.is_quiet() {
-            println!("\n{} Document is valid!", style("✓").green().bold());
+    // The checks come before the file gets its name: a document that fails them must not
+    // appear under it.
+    let phase = Instant::now();
+    match finished {
+        Finished::Written => reporter.finish_phase("Written to stdout", phase.elapsed()),
+        Finished::Held(document) => {
+            check_pdf(job, &session, &document, &mut reporter, validation)?;
+            session.check()?;
+            output::write_stdout(&document)?;
+            reporter.finish_phase("Written to stdout", phase.elapsed());
         }
-
-        if cli.stats {
-            stats.total_duration = start_time.elapsed();
-            stats.display();
+        Finished::Files(mut staging) => {
+            let is_checked = job.pdf.validate.is_some() || job.pdf.render_verify.is_some();
+            if is_checked && format == Format::Pdf {
+                for document in staging.read() {
+                    check_pdf(job, &session, &document?, &mut reporter, validation)?;
+                }
+            }
+            session.check()?;
+            let files = staging.commit()?;
+            let requested = output.target.file().unwrap_or(Path::new(""));
+            let next = output::page_file_name(requested, files.len() + 1);
+            if format.has_a_file_per_page() && next.exists() {
+                log::warn!(
+                    "{} is left over from another run; this document has only {} page(s)",
+                    next.display(),
+                    files.len()
+                );
+            }
+            for file in &files {
+                reporter.finish_phase(&format!("Saved to {}", file.display()), phase.elapsed());
+            }
         }
-
-        return Ok(());
     }
+    stats.total = start.elapsed();
+    reporter.info(format_args!(
+        "Success: {} page(s), {} in {}",
+        stats.pages,
+        report::format_bytes(stats.output_size),
+        report::format_duration(stats.total)
+    ));
+    if job.stats && !job.json {
+        reporter.info(stats.to_text());
+    }
+    Ok(stats)
+}
 
-    // Phase 3: Layout processing
-    progress.start_phase("Processing layout...");
-    let phase_start = Instant::now();
-
-    let engine = LayoutEngine::new();
-    let area_tree = engine.layout(&arena).context("Failed to process layout")?;
-
-    stats.areas_created = area_tree.len();
-    stats.layout_duration = phase_start.elapsed();
-
-    info!("Created {} areas", stats.areas_created);
-    progress.finish_phase(
-        &format!("Layout complete ({} areas)", stats.areas_created),
-        stats.layout_duration,
-    );
-
-    // Phase 4: Rendering
-    let output = cli
-        .get_output()
-        .context("Output path not specified; pass an output file path")?;
-    let output_format = cli.get_output_format();
-
-    // What --render-verify checks when the output is encrypted, which it cannot read
-    let mut verify_bytes: Option<Vec<u8>> = None;
-    let final_bytes = match output_format {
-        cli::OutputFormat::Svg => {
-            progress.start_phase("Rendering SVG...");
-            let phase_start = Instant::now();
-
-            let renderer = SvgRenderer::new();
-            let svg_content = renderer
-                .render_to_svg(&area_tree)
-                .context("Failed to render SVG")?;
-
-            // Count pages in area tree
-            let page_count = area_tree
-                .iter()
-                .filter(|(_, node)| matches!(node.area.area_type, fop_layout::AreaType::Page))
-                .count();
-            stats.pages_generated = page_count;
-
-            info!("Generated {} pages", stats.pages_generated);
-
-            let svg_bytes = svg_content.into_bytes();
-            stats.output_size = svg_bytes.len() as u64;
-            stats.render_duration = phase_start.elapsed();
-
-            progress.finish_phase(
-                &format!("SVG rendered ({} pages)", stats.pages_generated),
-                stats.render_duration,
-            );
-
-            svg_bytes
-        }
-        cli::OutputFormat::Png => {
-            progress.start_phase("Rendering PNG...");
-            let phase_start = Instant::now();
-
-            let dpi = cli.dpi.unwrap_or(96);
-            let renderer = RasterRenderer::new(dpi);
-            let pages = renderer
-                .render_to_raster(&area_tree, RasterFormat::Png)
-                .context("Failed to render PNG")?;
-
-            stats.pages_generated = pages.len();
-            info!("Generated {} page(s)", stats.pages_generated);
-
-            // For multi-page documents, save each page separately
-            if pages.len() > 1 {
-                let output_path = output;
-                let base_name = output_path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("output");
-                let parent = output_path
-                    .parent()
-                    .unwrap_or_else(|| std::path::Path::new("."));
-
-                for (i, page_data) in pages.iter().enumerate() {
-                    let page_path = parent.join(format!("{}-page{}.png", base_name, i + 1));
-                    fs::write(&page_path, page_data)
-                        .with_context(|| format!("Failed to write page {}", i + 1))?;
-                    info!("Saved page {} to {}", i + 1, page_path.display());
-                }
-
-                stats.output_size = pages.iter().map(|p| p.len() as u64).sum();
-                stats.render_duration = phase_start.elapsed();
-
-                progress.finish_phase(
-                    &format!("PNG rendered ({} pages)", stats.pages_generated),
-                    stats.render_duration,
-                );
-
-                // Return the first page for final stats
-                pages.into_iter().next().unwrap_or_default()
-            } else {
-                let page_data = pages.into_iter().next().unwrap_or_default();
-                stats.output_size = page_data.len() as u64;
-                stats.render_duration = phase_start.elapsed();
-
-                progress.finish_phase(
-                    &format!("PNG rendered ({} pages)", stats.pages_generated),
-                    stats.render_duration,
-                );
-
-                page_data
-            }
-        }
-        cli::OutputFormat::Jpeg => {
-            progress.start_phase("Rendering JPEG...");
-            let phase_start = Instant::now();
-
-            let dpi = cli.dpi.unwrap_or(96);
-            let quality = cli.jpeg_quality;
-            let renderer = RasterRenderer::new(dpi);
-            let pages = renderer
-                .render_to_raster(&area_tree, RasterFormat::Jpeg { quality })
-                .context("Failed to render JPEG")?;
-
-            stats.pages_generated = pages.len();
-            info!("Generated {} page(s)", stats.pages_generated);
-
-            // For multi-page documents, save each page separately
-            if pages.len() > 1 {
-                let output_path = output;
-                let base_name = output_path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("output");
-                let parent = output_path
-                    .parent()
-                    .unwrap_or_else(|| std::path::Path::new("."));
-
-                for (i, page_data) in pages.iter().enumerate() {
-                    let page_path = parent.join(format!("{}-page{}.jpg", base_name, i + 1));
-                    fs::write(&page_path, page_data)
-                        .with_context(|| format!("Failed to write page {}", i + 1))?;
-                    info!("Saved page {} to {}", i + 1, page_path.display());
-                }
-
-                stats.output_size = pages.iter().map(|p| p.len() as u64).sum();
-                stats.render_duration = phase_start.elapsed();
-
-                progress.finish_phase(
-                    &format!("JPEG rendered ({} pages)", stats.pages_generated),
-                    stats.render_duration,
-                );
-
-                // Return the first page for final stats
-                pages.into_iter().next().unwrap_or_default()
-            } else {
-                let page_data = pages.into_iter().next().unwrap_or_default();
-                stats.output_size = page_data.len() as u64;
-                stats.render_duration = phase_start.elapsed();
-
-                progress.finish_phase(
-                    &format!("JPEG rendered ({} pages)", stats.pages_generated),
-                    stats.render_duration,
-                );
-
-                page_data
-            }
-        }
-        cli::OutputFormat::PostScript => {
-            progress.start_phase("Rendering PostScript...");
-            let phase_start = Instant::now();
-
-            let renderer = PsRenderer::new();
-            let ps_content = renderer
-                .render_to_ps(&area_tree)
-                .context("Failed to render PostScript")?;
-
-            // Count pages in area tree
-            let page_count = area_tree
-                .iter()
-                .filter(|(_, node)| matches!(node.area.area_type, fop_layout::AreaType::Page))
-                .count();
-            stats.pages_generated = page_count;
-
-            info!("Generated {} pages", stats.pages_generated);
-
-            let ps_bytes = ps_content.into_bytes();
-            stats.output_size = ps_bytes.len() as u64;
-            stats.render_duration = phase_start.elapsed();
-
-            progress.finish_phase(
-                &format!("PostScript rendered ({} pages)", stats.pages_generated),
-                stats.render_duration,
-            );
-
-            ps_bytes
-        }
-        cli::OutputFormat::Text => {
-            progress.start_phase("Rendering text...");
-            let phase_start = Instant::now();
-
-            let renderer = TextRenderer::new();
-            let text_content = renderer
-                .render_to_text(&area_tree)
-                .context("Failed to render text")?;
-
-            // Count pages in area tree
-            let page_count = area_tree
-                .iter()
-                .filter(|(_, node)| matches!(node.area.area_type, fop_layout::AreaType::Page))
-                .count();
-            stats.pages_generated = page_count;
-
-            info!("Generated {} pages", stats.pages_generated);
-
-            let text_bytes = text_content.into_bytes();
-            stats.output_size = text_bytes.len() as u64;
-            stats.render_duration = phase_start.elapsed();
-
-            progress.finish_phase(
-                &format!("Text rendered ({} pages)", stats.pages_generated),
-                stats.render_duration,
-            );
-
-            text_bytes
+/// Write the document that a stylesheet has made, if that was asked for. This comes before
+/// it is parsed, so that it can be looked at if that fails.
+#[cfg(feature = "xslt")]
+fn save_fo(
+    job: &Job,
+    document: &fop::Transformed,
+    file: Option<OutputFile>,
+    session: &Session,
+    reporter: &mut Reporter,
+    stats: &mut Stats,
+) -> CliResult<()> {
+    let Some(target) = &job.fo_output else {
+        return Ok(());
+    };
+    let phase = Instant::now();
+    let data = document.to_xml();
+    if job.output.is_none() {
+        stats.output_size = data.len() as u64;
+    }
+    session.charge(Resource::OutputBytes, data.len())?;
+    let target = match (target.file(), file) {
+        (Some(path), Some(file)) => {
+            let mut staging = output::Staging::default();
+            staging.write(path, file, &data)?;
+            staging.commit()?;
+            path.display().to_string()
         }
         _ => {
-            // Default to PDF rendering
-            progress.start_phase("Rendering PDF...");
-            let phase_start = Instant::now();
-
-            // Use parallel renderer if --jobs is specified and > 1
-            let mut pdf_doc = match cli.jobs {
-                Some(jobs) if jobs > 1 && area_tree.len() > 1 => {
-                    info!("Using parallel renderer with {} threads", jobs);
-                    ParallelRenderer::new(jobs)
-                        .render_with_fo(&area_tree, &arena)
-                        .context("Failed to render PDF (parallel)")?
-                }
-                _ => PdfRenderer::new()
-                    .render_with_fo(&area_tree, &arena)
-                    .context("Failed to render PDF")?,
-            };
-
-            stats.pages_generated = pdf_doc.pages.len();
-
-            info!("Generated {} pages", stats.pages_generated);
-            progress.update_message(&format!(
-                "Rendering PDF ({} pages)...",
-                stats.pages_generated
-            ));
-
-            // Apply compliance mode (PDF/A-1b and/or PDF/UA-1) if requested
-            let compliance = match (cli.pdfa, cli.pdfua) {
-                (true, true) => Some(PdfCompliance::PdfA1bUA1),
-                (true, false) => Some(PdfCompliance::PdfA1b),
-                (false, true) => Some(PdfCompliance::PdfUA1),
-                (false, false) => None,
-            };
-            if let Some(c) = compliance {
-                pdf_doc
-                    .set_compliance(c)
-                    .context("Failed to apply PDF compliance mode")?;
-                info!("PDF compliance mode: {:?}", c);
-            }
-
-            // Apply PDF encryption before serialization if security options are set
-            if cli.has_security() {
-                if cli.render_verify {
-                    verify_bytes = Some(pdf_doc.to_bytes().context("Failed to serialize PDF")?);
-                }
-                let permissions = PdfPermissions {
-                    allow_print: !cli.noprint,
-                    allow_copy: !cli.nocopy,
-                    allow_modify: !cli.noedit,
-                    allow_annotations: !cli.noannotations,
-                    ..Default::default()
-                };
-
-                let owner_pwd = cli.owner_password.as_deref().unwrap_or("");
-                let user_pwd = cli.user_password.as_deref().unwrap_or("");
-
-                // Select encryption algorithm from CLI flag
-                let security = match cli.encryption.as_str() {
-                    "aes256" => PdfSecurity::new_aes256(owner_pwd, user_pwd, permissions),
-                    _ => {
-                        // Default: rc4
-                        PdfSecurity::new(owner_pwd, user_pwd, permissions)
-                    }
-                };
-
-                let algo_name = match security.algorithm {
-                    EncryptionAlgorithm::Aes256 => "AES-256",
-                    EncryptionAlgorithm::Rc4128 => "RC4-128",
-                };
-
-                let file_id = fop_render::pdf::security::random_file_id();
-                let encryption_dict = security.compute_encryption_dict(&file_id);
-
-                info!(
-                    "PDF encryption applied ({}, permissions: P={})",
-                    algo_name, encryption_dict.p_value
-                );
-
-                pdf_doc
-                    .set_encryption(encryption_dict, file_id)
-                    .context("Failed to apply PDF encryption")?;
-            } else if cli.encryption != "rc4" && !cli.is_quiet() {
-                eprintln!(
-                    "Warning: --encryption {} does nothing without a password or a \
-                     permission option; the PDF is not encrypted",
-                    cli.encryption
-                );
-            }
-
-            // Serialize PDF
-            progress.update_message("Serializing PDF...");
-
-            let pdf_bytes = pdf_doc.to_bytes().context("Failed to serialize PDF")?;
-
-            stats.output_size = pdf_bytes.len() as u64;
-            stats.render_duration = phase_start.elapsed();
-
-            progress.finish_phase(
-                &format!("PDF rendered ({} pages)", stats.pages_generated),
-                stats.render_duration,
-            );
-
-            // Handle other output formats
-            match output_format {
-                cli::OutputFormat::Pdf => pdf_bytes,
-                cli::OutputFormat::Pcl => {
-                    if !cli.is_quiet() {
-                        eprintln!(
-                            "Warning: PCL output not yet implemented, generating PDF instead"
-                        );
-                    }
-                    pdf_bytes
-                }
-                cli::OutputFormat::Custom => pdf_bytes,
-                cli::OutputFormat::Svg
-                | cli::OutputFormat::Text
-                | cli::OutputFormat::PostScript
-                | cli::OutputFormat::Png
-                | cli::OutputFormat::Jpeg => unreachable!(),
-            }
+            output::write_stdout(&data)?;
+            "stdout".to_string()
         }
     };
-
-    // Phase 5: Write output
-    if cli.is_stdout() {
-        progress.start_phase("Writing to stdout...");
-        let phase_start = Instant::now();
-
-        io::stdout()
-            .write_all(&final_bytes)
-            .context("Failed to write to stdout")?;
-        io::stdout().flush().context("Failed to flush stdout")?;
-
-        progress.finish_phase("Written to stdout", phase_start.elapsed());
-    } else {
-        progress.start_phase("Writing output file...");
-        let phase_start = Instant::now();
-
-        fs::write(output, &final_bytes)
-            .with_context(|| format!("Failed to write output file: {}", output.display()))?;
-
-        progress.finish_phase(
-            &format!("Saved to {}", output.display()),
-            phase_start.elapsed(),
-        );
-    }
-
-    // Phase 6: Validate PDF if requested
-    if cli.validate && matches!(output_format, cli::OutputFormat::Pdf) {
-        progress.start_phase("Validating PDF...");
-        let phase_start = Instant::now();
-
-        let validator = if cli.strict {
-            PdfValidator::new_strict()
-        } else {
-            PdfValidator::new()
-        };
-
-        let validation_result = validator.validate_pdf(&final_bytes);
-
-        progress.finish_phase("PDF validation complete", phase_start.elapsed());
-
-        // Display validation results
-        if !cli.is_quiet() {
-            match &validation_result {
-                fop_render::ValidationResult::Valid => {
-                    println!("\n{} PDF validation passed!", style("✓").green().bold());
-                }
-                fop_render::ValidationResult::Warning(warnings) => {
-                    println!(
-                        "\n{} PDF validation passed with warnings:",
-                        style("⚠").yellow().bold()
-                    );
-                    for warning in warnings {
-                        println!("  • {}", style(warning).yellow());
-                    }
-                }
-                fop_render::ValidationResult::Error(errors) => {
-                    println!("\n{} PDF validation failed:", style("✗").red().bold());
-                    for error in errors {
-                        eprintln!("  • {}", style(error).red());
-                    }
-                }
-            }
-        }
-
-        // JSON output format
-        if cli.output_format == "json" {
-            let json_result = match &validation_result {
-                fop_render::ValidationResult::Valid => {
-                    serde_json::json!({
-                        "status": "valid",
-                        "issues": []
-                    })
-                }
-                fop_render::ValidationResult::Warning(warnings) => {
-                    serde_json::json!({
-                        "status": "warning",
-                        "issues": warnings
-                    })
-                }
-                fop_render::ValidationResult::Error(errors) => {
-                    serde_json::json!({
-                        "status": "error",
-                        "issues": errors
-                    })
-                }
-            };
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&json_result)
-                    .context("Failed to serialize validation result to JSON")?
-            );
-        }
-
-        // Exit with error code if validation failed
-        if validation_result.has_errors() || (cli.strict && !validation_result.is_ok()) {
-            std::process::exit(1);
-        }
-    }
-
-    // Phase 7: Render-verify — re-parse and rasterize the generated PDF as a self-check
-    if cli.render_verify && matches!(output_format, cli::OutputFormat::Pdf) {
-        progress.start_phase("Render-verifying PDF...");
-        let phase_start = Instant::now();
-
-        let dpi = cli.dpi.map(|d| d as f32).unwrap_or(72.0_f32);
-
-        let checked_bytes = verify_bytes.as_deref().unwrap_or(&final_bytes);
-        match fop_pdf_renderer::PdfRenderer::from_bytes(checked_bytes) {
-            Ok(renderer) => {
-                let page_count = renderer.page_count();
-                if !cli.is_quiet() {
-                    eprintln!("Render-verify: {} page(s)", page_count);
-                }
-                for i in 0..page_count {
-                    match renderer.render_page(i, dpi) {
-                        Ok(page) => {
-                            if !cli.is_quiet() {
-                                eprintln!("  Page {}: {}x{} px", i + 1, page.width, page.height);
-                            }
-                        }
-                        Err(e) => {
-                            eprintln!("render-verify: page {} rasterization failed: {}", i, e);
-                            std::process::exit(1);
-                        }
-                    }
-                }
-                progress.finish_phase(
-                    &format!("Render-verify complete ({} pages)", page_count),
-                    phase_start.elapsed(),
-                );
-            }
-            Err(e) => {
-                eprintln!("render-verify: failed to parse generated PDF: {}", e);
-                std::process::exit(1);
-            }
-        }
-    }
-    // Non-PDF: silently no-op
-
-    // Final summary
-    stats.total_duration = start_time.elapsed();
-
-    if !cli.is_quiet() && !cli.is_stdout() {
-        print_success_summary(&cli, &stats, output);
-    }
-
-    // Display statistics if requested
-    if cli.stats {
-        if cli.output_format == "json" {
-            stats.display_json();
-        } else {
-            stats.display();
-        }
-    }
-
+    reporter.finish_phase(&format!("Saved XSL-FO to {target}"), phase.elapsed());
     Ok(())
 }
 
-/// Print detailed version information
-fn print_version_info() {
-    println!("Apache FOP (Formatting Objects Processor) Rust Implementation");
-    println!("Version: {}", env!("CARGO_PKG_VERSION"));
-    println!("Edition: Rust 2021");
-    println!();
-    println!("Supported output formats:");
-    println!("  PDF       (Portable Document Format)");
-    println!("  SVG       (Scalable Vector Graphics)");
-    println!("  PS        (PostScript)");
-    println!("  PNG       (Portable Network Graphics)");
-    println!("  JPEG      (Joint Photographic Experts Group)");
-    println!("  TXT       (Plain Text)");
-    println!();
-    println!("Features:");
-    println!("  - XSL-FO 1.1 input (59 elements and 295 properties are read)");
-    println!("  - Knuth-Plass line breaking algorithm");
-    println!("  - Line breaks in Japanese and Chinese text");
-    println!("  - PDF encryption (RC4-128, AES-256)");
-    println!("  - Font embedding with the Rust API");
-}
-
-/// Print application banner
-fn print_banner() {
-    println!("{}", style("Apache FOP").cyan().bold());
-    println!("{}", style("Rust Implementation").dim());
-    println!();
-}
-
-/// Transform XML using XSLT stylesheet via xsltproc command
-fn transform_with_xsltproc(
-    xml_file: &Path,
-    xsl_file: &Path,
-    params: &[(&str, &str)],
-) -> Result<Vec<u8>> {
-    debug!("Using xsltproc for XSLT transformation");
-
-    let mut cmd = Command::new("xsltproc");
-
-    // Add parameters
-    for (name, value) in params {
-        cmd.arg("--stringparam");
-        cmd.arg(name);
-        cmd.arg(value);
-    }
-
-    // Add stylesheet and input file
-    cmd.arg(xsl_file);
-    cmd.arg(xml_file);
-
-    // Execute the command
-    let output = cmd
-        .output()
-        .with_context(|| "Failed to execute xsltproc. Please ensure xsltproc is installed.")?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        anyhow::bail!("xsltproc failed: {}", stderr);
-    }
-
-    Ok(output.stdout)
-}
-
-/// Perform XSLT transformation
-fn perform_xslt_transform(
-    cli: &Cli,
-    progress: &mut ProgressReporter,
-    stats: &mut ProcessingStats,
-) -> Result<Vec<u8>> {
-    progress.start_phase("Performing XSLT transformation...");
-    let phase_start = Instant::now();
-
-    let xml_file = cli
-        .xml
-        .as_ref()
-        .context("XML input file not specified; use --xml <file>")?;
-    let xsl_file = cli
-        .xsl
-        .as_ref()
-        .context("XSL stylesheet not specified; use --xsl <file>")?;
-
-    debug!("XML input: {}", xml_file.display());
-    debug!("XSLT stylesheet: {}", xsl_file.display());
-
-    // Get the XML file size for stats
-    let xml_metadata = fs::metadata(xml_file)
-        .with_context(|| format!("Failed to read XML file metadata: {}", xml_file.display()))?;
-    stats.input_size = xml_metadata.len();
-
-    // Validate XSLT file is readable
-    fs::metadata(xsl_file)
-        .with_context(|| format!("Failed to read XSLT file: {}", xsl_file.display()))?;
-
-    // Log XSLT parameters
-    let params = cli.get_xslt_params();
-    if !params.is_empty() {
-        debug!("XSLT parameters:");
-        for (name, value) in &params {
-            debug!("  {} = {}", name, value);
+/// Get the XSL-FO document, by way of XSLT if necessary.
+fn read_input(
+    job: &Job,
+    session: &Session,
+    reporter: &mut Reporter,
+    stats: &mut Stats,
+) -> CliResult<Document> {
+    let phase = Instant::now();
+    let (data, text) = match job.input.location() {
+        Location::Standard => {
+            reporter.start_phase("Reading from stdin...");
+            let data = signals::while_waiting(|| session.job.read(io::stdin().lock()))
+                .or_error(ErrorKind::Io, || "Failed to read from stdin".to_string())?;
+            (data, "Read input from stdin".to_string())
         }
-    }
-
-    // Perform XSLT transformation using xsltproc
-    let transformed_data = transform_with_xsltproc(xml_file, xsl_file, &params)
-        .with_context(|| "Failed to perform XSLT transformation")?;
-
-    progress.finish_phase("XSLT transformation complete", phase_start.elapsed());
-
-    Ok(transformed_data)
-}
-
-/// Print success summary
-fn print_success_summary(cli: &Cli, stats: &ProcessingStats, output: &Path) {
-    println!();
-    println!(
-        "{} {}",
-        style("✓").green().bold(),
-        style("Success!").green().bold()
-    );
-    println!();
-
-    let input = cli
-        .get_input()
-        .expect("invariant: input path must be set before print_success_summary is called");
-    println!("  Input:   {}", input.display());
-    println!("  Output:  {}", output.display());
-    println!(
-        "  Size:    {} → {}",
-        format_bytes(stats.input_size),
-        format_bytes(stats.output_size)
-    );
-    println!("  Pages:   {}", stats.pages_generated);
-    println!("  Time:    {}", format_duration(stats.total_duration));
-
-    println!();
-}
-
-/// Format bytes in human-readable form
-fn format_bytes(bytes: u64) -> String {
-    const KB: u64 = 1024;
-    const MB: u64 = KB * 1024;
-    const GB: u64 = MB * 1024;
-
-    if bytes < KB {
-        format!("{} B", bytes)
-    } else if bytes < MB {
-        format!("{:.2} KB", bytes as f64 / KB as f64)
-    } else if bytes < GB {
-        format!("{:.2} MB", bytes as f64 / MB as f64)
-    } else {
-        format!("{:.2} GB", bytes as f64 / GB as f64)
-    }
-}
-
-/// Format duration in human-readable form
-fn format_duration(duration: std::time::Duration) -> String {
-    let millis = duration.as_millis();
-    if millis < 1000 {
-        format!("{}ms", millis)
-    } else if millis < 60_000 {
-        format!("{:.2}s", duration.as_secs_f64())
-    } else {
-        let mins = millis / 60_000;
-        let secs = (millis % 60_000) / 1000;
-        format!("{}m {}s", mins, secs)
-    }
-}
-
-/// Process an XSL-FO document string and return rendered output bytes.
-///
-/// This is a thin wrapper around the parse → layout → render pipeline that
-/// makes the individual pipeline stages testable without invoking the full CLI.
-pub fn process_document(fo_xml: &str, format: cli::OutputFormat) -> Result<Vec<u8>> {
-    use fop_render::{PsRenderer, SvgRenderer, TextRenderer};
-    use std::io::Cursor;
-
-    let builder = FoTreeBuilder::new();
-    let cursor = Cursor::new(fo_xml.as_bytes());
-    let arena = builder.parse(cursor).context("Failed to parse XSL-FO")?;
-
-    let engine = LayoutEngine::new();
-    let area_tree = engine.layout(&arena).context("Failed to layout")?;
-
-    let bytes = match format {
-        cli::OutputFormat::Svg => {
-            let renderer = SvgRenderer::new();
-            renderer
-                .render_to_svg(&area_tree)
-                .context("Failed to render SVG")?
-                .into_bytes()
-        }
-        cli::OutputFormat::PostScript => {
-            let renderer = PsRenderer::new();
-            renderer
-                .render_to_ps(&area_tree)
-                .context("Failed to render PostScript")?
-                .into_bytes()
-        }
-        cli::OutputFormat::Text => {
-            let renderer = TextRenderer::new();
-            renderer
-                .render_to_text(&area_tree)
-                .context("Failed to render text")?
-                .into_bytes()
-        }
-        _ => {
-            // Default: PDF
-            let renderer = fop_render::PdfRenderer::new();
-            let pdf_doc = renderer
-                .render_with_fo(&area_tree, &arena)
-                .context("Failed to render PDF")?;
-            pdf_doc.to_bytes().context("Failed to serialize PDF")?
+        Location::File(path) => {
+            reporter.start_phase("Reading input file...");
+            // It can be a pipe.
+            let read = || std::fs::File::open(path).and_then(|file| session.job.read(file));
+            let data = signals::while_waiting(read).or_error(ErrorKind::Io, || {
+                format!("Failed to read input file: {}", path.display())
+            })?;
+            (data, format!("Read input file: {}", path.display()))
         }
     };
+    stats.input_size = Some(data.len() as u64);
+    reporter.finish_phase(&text, phase.elapsed());
 
-    Ok(bytes)
+    #[cfg(feature = "xslt")]
+    if let Input::Xslt {
+        xml,
+        stylesheet,
+        parameters,
+        // They are in the context.
+        catalogs: _,
+    } = &job.input
+    {
+        reporter.start_phase("Performing XSLT transformation...");
+        let phase = Instant::now();
+        let name = xml.file().map(|path| path.display().to_string());
+        let uri = match xml.file() {
+            Some(file) => Some(fop::uri_of_file(file)?),
+            // A document from stdin is where --base-uri says.
+            None => job.base.clone(),
+        };
+        const STDIN: &str = "stdin";
+        let is_file = name.is_some();
+        let mut request = fop::Input::bytes(&data).with_name(name.unwrap_or(STDIN.into()));
+        if let Some(uri) = uri {
+            request = request.with_base(uri);
+        }
+        let stylesheet = parameters
+            .iter()
+            .fold(Stylesheet::file(stylesheet), |stylesheet, (name, value)| {
+                stylesheet.with_parameter(name, value)
+            });
+        let document = session.job.transform(request.with_stylesheet(stylesheet));
+        let document = document.map_err(|error| match is_file {
+            true => session.error(error),
+            false => session.error_without_file(error, STDIN),
+        })?;
+        reporter.finish_phase("XSLT transformation complete", phase.elapsed());
+        return Ok(Document::Transformed(document));
+    }
+    Ok(Document::Text(data))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // ------------------------------------------------------------------
-    // Utility function tests
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn test_format_bytes() {
-        assert_eq!(format_bytes(512), "512 B");
-        assert_eq!(format_bytes(2048), "2.00 KB");
-        assert_eq!(format_bytes(1_572_864), "1.50 MB");
+fn check_pdf(
+    job: &Job,
+    session: &Session,
+    pdf: &[u8],
+    reporter: &mut Reporter,
+    validation: &mut Option<ValidationReport>,
+) -> CliResult<()> {
+    if let Some(strict) = job.pdf.validate {
+        reporter.start_phase("Validating PDF...");
+        let phase = Instant::now();
+        let password = (job.pdf.settings.encryption.as_ref())
+            .map_or("", |encryption| encryption.user_password.as_str());
+        let mode = job
+            .pdf
+            .settings
+            .compliance
+            .unwrap_or(PdfCompliance::Standard);
+        // It has no checkpoints, and nothing but temporary files is there yet.
+        let (report, outcome) =
+            signals::while_waiting(|| verify::validate(pdf, strict, password, mode));
+        session.check()?;
+        if outcome.is_ok() {
+            reporter.finish_phase("PDF validation passed", phase.elapsed());
+            // The JSON report contains them anyway.
+            if !job.json {
+                for issue in &report.issues {
+                    log::warn!("PDF validation: {issue}");
+                }
+            }
+        }
+        *validation = Some(report);
+        outcome?;
     }
-
-    #[test]
-    fn test_format_bytes_gb() {
-        assert_eq!(format_bytes(1_073_741_824), "1.00 GB");
+    if let Some(strict) = job.pdf.render_verify {
+        reporter.start_phase("Render-verifying PDF...");
+        let phase = Instant::now();
+        let report = |event| {
+            let reported = session.job.report(event);
+            reported.map_err(|error| session.error(error))
+        };
+        let system_fonts = job.context.uses_system_fonts(&job.configuration);
+        let render = || verify::render(pdf, job.dpi, system_fonts, || session.check(), report);
+        let rendering = signals::while_waiting(render)?;
+        let pages = rendering.pages;
+        let text = match rendering.gaps {
+            0 => format!("Render-verify complete ({pages} pages)"),
+            // The warnings before this say what is missing.
+            _ => {
+                format!("Render-verify incomplete ({pages} pages, of which parts were not checked)")
+            }
+        };
+        reporter.finish_phase(&text, phase.elapsed());
+        if strict && rendering.gaps > 0 {
+            return Err(CliError::validation(format!(
+                "Render-verify is incomplete: {} of the PDF cannot be checked",
+                match rendering.gaps {
+                    1 => "a part".to_string(),
+                    count => format!("{count} parts"),
+                }
+            )));
+        }
     }
+    Ok(())
+}
 
-    #[test]
-    fn test_format_bytes_zero() {
-        assert_eq!(format_bytes(0), "0 B");
-    }
-
-    #[test]
-    fn test_format_duration() {
-        use std::time::Duration;
-
-        assert_eq!(format_duration(Duration::from_millis(500)), "500ms");
-        assert_eq!(format_duration(Duration::from_millis(2500)), "2.50s");
-        assert_eq!(format_duration(Duration::from_secs(90)), "1m 30s");
-    }
-
-    #[test]
-    fn test_format_duration_exact_seconds() {
-        use std::time::Duration;
-        assert_eq!(format_duration(Duration::from_secs(1)), "1.00s");
-        assert_eq!(format_duration(Duration::from_millis(999)), "999ms");
-    }
-
-    #[test]
-    fn test_format_duration_long() {
-        use std::time::Duration;
-        // 2 minutes 5 seconds
-        assert_eq!(format_duration(Duration::from_secs(125)), "2m 5s");
-    }
-
-    // ------------------------------------------------------------------
-    // process_document: PDF output
-    // ------------------------------------------------------------------
-
-    const MINIMAL_FO: &str = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-  <fo:layout-master-set>
-    <fo:simple-page-master master-name="A4"
-      page-width="210mm" page-height="297mm"
-      margin-top="20mm" margin-bottom="20mm"
-      margin-left="20mm" margin-right="20mm">
-      <fo:region-body/>
-    </fo:simple-page-master>
-  </fo:layout-master-set>
-  <fo:page-sequence master-reference="A4">
-    <fo:flow flow-name="xsl-region-body">
-      <fo:block>Hello, FOP pipeline!</fo:block>
-    </fo:flow>
-  </fo:page-sequence>
-</fo:root>"#;
-
-    #[test]
-    fn test_process_document_pdf() {
-        let result = process_document(MINIMAL_FO, cli::OutputFormat::Pdf);
-        assert!(result.is_ok(), "PDF render failed: {:?}", result.err());
-        let bytes = result.expect("test: should succeed");
-        assert!(!bytes.is_empty(), "PDF output must not be empty");
-        assert!(
-            bytes.starts_with(b"%PDF-"),
-            "Output must start with PDF header"
-        );
-    }
-
-    #[test]
-    fn test_process_document_svg() {
-        let result = process_document(MINIMAL_FO, cli::OutputFormat::Svg);
-        assert!(result.is_ok(), "SVG render failed: {:?}", result.err());
-        let bytes = result.expect("test: should succeed");
-        assert!(!bytes.is_empty(), "SVG output must not be empty");
-        let text = String::from_utf8_lossy(&bytes);
-        assert!(
-            text.contains("<svg"),
-            "SVG output must contain <svg element"
-        );
-    }
-
-    #[test]
-    fn test_process_document_text() {
-        let result = process_document(MINIMAL_FO, cli::OutputFormat::Text);
-        assert!(result.is_ok(), "Text render failed: {:?}", result.err());
-        let bytes = result.expect("test: should succeed");
-        assert!(!bytes.is_empty(), "Text output must not be empty");
-        // The text output should contain our content
-        let text = String::from_utf8_lossy(&bytes);
-        assert!(
-            text.contains("Hello"),
-            "Text output should contain document text"
-        );
-    }
-
-    #[test]
-    fn test_process_document_postscript() {
-        let result = process_document(MINIMAL_FO, cli::OutputFormat::PostScript);
-        assert!(
-            result.is_ok(),
-            "PostScript render failed: {:?}",
-            result.err()
-        );
-        let bytes = result.expect("test: should succeed");
-        assert!(!bytes.is_empty(), "PostScript output must not be empty");
-        let text = String::from_utf8_lossy(&bytes);
-        assert!(
-            text.contains("%!PS-Adobe"),
-            "PostScript must start with PS header"
-        );
-    }
-
-    #[test]
-    fn test_process_document_invalid_xml() {
-        let invalid_fo = "this is not XML at all <<<<";
-        let result = process_document(invalid_fo, cli::OutputFormat::Pdf);
-        assert!(result.is_err(), "Invalid XML should return an error");
-    }
-
-    #[test]
-    fn test_process_document_multipage_pdf() {
-        let fo = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-  <fo:layout-master-set>
-    <fo:simple-page-master master-name="A4"
-      page-width="210mm" page-height="297mm"
-      margin-top="20mm" margin-bottom="20mm"
-      margin-left="20mm" margin-right="20mm">
-      <fo:region-body/>
-    </fo:simple-page-master>
-  </fo:layout-master-set>
-  <fo:page-sequence master-reference="A4">
-    <fo:flow flow-name="xsl-region-body">
-      <fo:block>Page one content.</fo:block>
-      <fo:block break-before="page">Page two content.</fo:block>
-    </fo:flow>
-  </fo:page-sequence>
-</fo:root>"#;
-        let result = process_document(fo, cli::OutputFormat::Pdf);
-        assert!(result.is_ok(), "Multi-page PDF failed: {:?}", result.err());
-        let bytes = result.expect("test: should succeed");
-        assert!(bytes.starts_with(b"%PDF-"), "Must be valid PDF");
-    }
-
-    // ------------------------------------------------------------------
-    // Pipe-mode: stdin → stdout simulation (process_document is the testable core)
-    // ------------------------------------------------------------------
-
-    #[test]
-    fn test_pipe_mode_pdf_bytes_non_empty() {
-        // Simulates: echo FO | fop - - (stdin → stdout)
-        // We test this by directly exercising process_document since
-        // actual stdin/stdout piping is covered by CLI integration tests.
-        let result = process_document(MINIMAL_FO, cli::OutputFormat::Pdf);
-        assert!(result.is_ok());
-        let bytes = result.expect("test: should succeed");
-        // Verify it looks like a real PDF (has xref and trailer)
-        let text = String::from_utf8_lossy(&bytes);
-        assert!(
-            text.contains("xref") || text.contains("%%EOF"),
-            "PDF must have xref/EOF marker"
-        );
-    }
+fn print_version() {
+    report::result(format_args!(
+        "FOP (Rust), an XSL-FO processor compatible with the command line of Apache FOP\n\
+         Version: {}\n\
+         Output formats: PDF, PostScript, SVG, PNG, JPEG, plain text",
+        env!("CARGO_PKG_VERSION")
+    ));
 }

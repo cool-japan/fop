@@ -1,608 +1,514 @@
-//! Element nesting validation
+//! Checks where formatting objects stand
 //!
-//! Validates that FO elements are nested according to XSL-FO 1.1 specification rules.
+//! XSL-FO 1.1 gives every object a content model, and some objects have
+//! constraints on their ancestors in addition. An object in the wrong place is
+//! worth a warning, but it stays in the tree.
 
-use crate::tree::FoNodeData;
-use crate::{FopError, Result};
+use oxixml_fo::fo::Category;
+use oxixml_fo::FoElement;
 
-/// Validator for FO element nesting
-pub struct NestingValidator;
+/// Something that a content model does not allow
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Violation {
+    /// What is wrong with the element that has just been entered or left
+    pub(crate) message: String,
+}
+
+impl Violation {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+/// Follows the start and end tags of a document
+#[derive(Default)]
+pub(crate) struct NestingValidator {
+    open: Vec<Level>,
+}
+
+/// An open element
+struct Level {
+    /// `None` for an element that is not a formatting object. Everything is
+    /// allowed in it.
+    element: Option<FoElement>,
+    /// How many children there are for each part of the content model
+    counts: [u32; Self::MAX_PARTS],
+    /// The last part of the content model that a child belongs to
+    part: usize,
+    has_content: bool,
+    has_blocks: bool,
+    /// Whether what a marker has can stand in the place of what is missing
+    retrieves: bool,
+}
+
+impl Level {
+    /// No content model has more parts.
+    const MAX_PARTS: usize = 8;
+}
+
+/// The element that decides what is allowed in `open`, ignoring the elements
+/// that allow what their parent does (XSL-FO 1.1 sections 6.9.3 to 6.9.6 and
+/// 6.13.3).
+fn host(open: &[Level]) -> Option<FoElement> {
+    open.iter()
+        .rev()
+        .map(|level| level.element)
+        .find(|element| {
+            !matches!(
+                element,
+                Some(
+                    FoElement::Wrapper
+                        | FoElement::MultiCase
+                        | FoElement::MultiSwitch
+                        | FoElement::MultiToggle
+                        | FoElement::MultiProperties
+                )
+            )
+        })
+        .flatten()
+}
 
 impl NestingValidator {
-    /// Check if a child element can be nested inside a parent element
-    pub fn can_contain(parent: &FoNodeData, child: &FoNodeData) -> Result<()> {
-        let parent_name = parent.element_name();
-        let child_name = child.element_name();
+    /// Enters an element, `None` for one that is not a formatting object.
+    pub(crate) fn enter(&mut self, element: Option<FoElement>) -> Vec<Violation> {
+        let violations = element.map_or_else(Vec::new, |element| self.check_child(element));
+        if let Some(parent) = self.open.last_mut() {
+            parent.has_content |= element != Some(FoElement::Marker);
+            parent.has_blocks = true;
+            parent.retrieves |= element == Some(FoElement::RetrieveTableMarker);
+        }
+        self.open.push(Level {
+            element,
+            counts: [0; Level::MAX_PARTS],
+            part: 0,
+            has_content: false,
+            has_blocks: false,
+            retrieves: false,
+        });
+        violations
+    }
 
-        let allowed = match parent_name {
-            "root" => matches!(
-                child_name,
-                "layout-master-set" | "declarations" | "page-sequence"
-            ),
-            "layout-master-set" => {
-                matches!(child_name, "simple-page-master" | "page-sequence-master")
-            }
-            "simple-page-master" => matches!(
-                child_name,
-                "region-body" | "region-before" | "region-after" | "region-start" | "region-end"
-            ),
-            "page-sequence" => matches!(child_name, "flow" | "static-content"),
-            "flow" | "static-content" => {
-                Self::is_block_level(child_name) || child_name == "multi-switch"
-            }
-            "block" => {
-                Self::is_block_or_inline(child_name)
-                    || child_name == "#text"
-                    || child_name == "multi-switch"
-                    || child_name == "multi-toggle"
-            }
-            "inline" => Self::is_inline_level(child_name) || child_name == "#text",
-            "list-block" => child_name == "list-item",
-            "list-item" => matches!(child_name, "list-item-label" | "list-item-body"),
-            "list-item-label" | "list-item-body" => Self::is_block_level(child_name),
-            "table" => matches!(
-                child_name,
-                "table-column" | "table-header" | "table-footer" | "table-body"
-            ),
-            "table-header" | "table-footer" | "table-body" => child_name == "table-row",
-            "table-row" => child_name == "table-cell",
-            "table-cell" => Self::is_block_level(child_name),
-            "inline-container" => Self::is_block_level(child_name) || child_name == "#text",
-            "table-and-caption" => matches!(child_name, "table" | "table-caption"),
-            "table-caption" => Self::is_block_level(child_name),
-            "basic-link" => Self::is_inline_level(child_name) || child_name == "#text",
-            "multi-switch" => child_name == "multi-case",
-            "multi-case" => {
-                Self::is_block_or_inline(child_name)
-                    || child_name == "#text"
-                    || child_name == "multi-toggle"
-            }
-            "multi-toggle" => Self::is_inline_level(child_name) || child_name == "#text",
-            "multi-properties" => child_name == "multi-property-set",
-            "region-body" | "region-before" | "region-after" | "region-start" | "region-end" => {
-                false // Regions don't contain children directly
-            }
-            _ => true, // Unknown elements, allow for now
-        };
-
-        if allowed {
-            Ok(())
-        } else {
-            Err(FopError::InvalidNesting {
-                parent: parent_name.to_string(),
-                child: child_name.to_string(),
-            })
+    /// Notes text other than white space.
+    pub(crate) fn text(&mut self) {
+        if let Some(parent) = self.open.last_mut() {
+            parent.has_content = true;
         }
     }
 
-    /// Check if element name is block-level
-    fn is_block_level(name: &str) -> bool {
-        matches!(
-            name,
-            "block" | "block-container" | "list-block" | "table" | "table-and-caption"
-        )
+    /// Leaves an element. Gives the parts of the content model that are missing.
+    pub(crate) fn leave(&mut self) -> Vec<Violation> {
+        let Some(level) = self.open.pop() else {
+            return Vec::new();
+        };
+        let Some(element) = level.element else {
+            return Vec::new();
+        };
+        let model = element.content_model();
+        if model.block_required && !level.has_blocks {
+            return vec![Violation::new("it needs a block-level child")];
+        }
+        // The body of a table is never retrieved.
+        if level.retrieves && element != FoElement::Table {
+            return Vec::new();
+        }
+        let is_missing = |count: &u32, min: u32| *count < min;
+        let mut parts = model.particles.iter().zip(&level.counts);
+        if model.choice {
+            let is_empty = parts.all(|(part, count)| is_missing(count, part.min));
+            if !is_empty {
+                return Vec::new();
+            }
+            let names: Vec<String> = model.particles.iter().map(names).collect();
+            return vec![Violation::new(format!("it needs {}", names.join(" or ")))];
+        }
+        parts
+            .filter(|(part, count)| is_missing(count, part.min))
+            .map(|(part, _)| Violation::new(format!("it needs {}", names(part))))
+            .collect()
     }
 
-    /// Check if element name is inline-level
-    fn is_inline_level(name: &str) -> bool {
-        matches!(
-            name,
-            "inline"
-                | "inline-container"
-                | "external-graphic"
-                | "instream-foreign-object"
-                | "basic-link"
-                | "character"
-                | "page-number"
-                | "page-number-citation"
-        )
-    }
+    fn check_child(&mut self, child: FoElement) -> Vec<Violation> {
+        let has_ancestor = |element| {
+            let mut open = self.open.iter();
+            open.any(|level| level.element == Some(element))
+        };
+        let mut violations = Vec::new();
+        for (ancestor, forbidden) in FORBIDDEN_DESCENDANTS {
+            if forbidden.contains(&child) && has_ancestor(*ancestor) {
+                violations.push(not_allowed(*ancestor));
+            }
+        }
+        // Section 6.13.7: also in the place of a header or footer
+        let is_part =
+            child == FoElement::RetrieveTableMarker && host(&self.open) == Some(FoElement::Table);
+        for (element, required) in REQUIRED_ANCESTORS {
+            if *element == child
+                && !is_part
+                && !required.iter().any(|ancestor| has_ancestor(*ancestor))
+            {
+                let names: Vec<String> = required.iter().map(|e| e.qualified_name()).collect();
+                let message = format!("it is only allowed in {}", names.join(" and "));
+                violations.push(Violation::new(message));
+            }
+        }
+        if !violations.is_empty() {
+            return violations;
+        }
 
-    /// Check if element can be block or inline
-    fn is_block_or_inline(name: &str) -> bool {
-        Self::is_block_level(name) || Self::is_inline_level(name)
+        let host = host(&self.open);
+        // Section 6.13.5: a marker can have what stands in the place of an
+        // fo:retrieve-table-marker, which can be for whole parts of a table.
+        let is_in_place = child == FoElement::RetrieveTableMarker
+            || host == Some(FoElement::Marker) && PARTS_OF_TABLES.contains(&child);
+        if is_in_place {
+            return violations;
+        }
+        let Some(level) = self.open.last_mut() else {
+            return violations;
+        };
+        let Some(parent) = level.element else {
+            return violations;
+        };
+        let model = parent.content_model();
+
+        // An object that the content model names has its place in it.
+        let part = |from: usize| {
+            let mut parts = model.particles.iter().enumerate().skip(from);
+            parts
+                .find(|(_, part)| part.accepts(child))
+                .map(|(part, _)| part)
+        };
+        if let Some(index) = part(level.part).or_else(|| part(0)) {
+            level.counts[index] += 1;
+            if model.choice {
+                let others = level.counts.iter().enumerate();
+                if others
+                    .filter(|(i, count)| *i != index && **count > 0)
+                    .count()
+                    > 0
+                {
+                    let message = format!(
+                        "the children of {} must all be of the same kind",
+                        parent.qualified_name()
+                    );
+                    violations.push(Violation::new(message));
+                }
+            } else if index < level.part {
+                violations.push(Violation::new(format!(
+                    "it must come before {} in {}",
+                    names(&model.particles[level.part]),
+                    parent.qualified_name()
+                )));
+            } else if level.counts[index] > model.particles[index].max {
+                violations.push(Violation::new(format!(
+                    "{} can have only one",
+                    parent.qualified_name()
+                )));
+            }
+            level.part = level.part.max(index);
+            return violations;
+        }
+
+        let category = child.category();
+        let is_allowed = match category {
+            // XSL-FO 1.1 sections 6.13.8 and 6.13.9: anywhere in a flow, which
+            // has been checked
+            Category::Point => true,
+            _ => {
+                let host = host.map(FoElement::content_model);
+                model.accepts(child)
+                    && (category == Category::Marker || host.is_none_or(|h| h.accepts(child)))
+            }
+        };
+        if !is_allowed {
+            violations.push(not_allowed(match host {
+                Some(host) if model.accepts(child) => host,
+                _ => parent,
+            }));
+        } else if matches!(category, Category::Marker | Category::InitialPropertySet)
+            && level.has_content
+        {
+            violations.push(Violation::new(format!(
+                "it must come before the other content of {}",
+                parent.qualified_name()
+            )));
+        }
+        violations
     }
 }
+
+fn not_allowed(parent: FoElement) -> Violation {
+    Violation::new(format!(
+        "it is not allowed in {}, whose content is {}",
+        parent.qualified_name(),
+        parent.content_model().describe()
+    ))
+}
+
+fn names(part: &oxixml_fo::fo::Particle) -> String {
+    let names: Vec<String> = part
+        .alternatives
+        .iter()
+        .map(|element| element.qualified_name())
+        .collect();
+    names.join(" or ")
+}
+
+/// The parts of a table that a marker can have
+const PARTS_OF_TABLES: [FoElement; 4] = [
+    FoElement::TableHeader,
+    FoElement::TableFooter,
+    FoElement::TableRow,
+    FoElement::TableCell,
+];
+
+/// Constraints on descendants, from the descriptions of the objects
+const FORBIDDEN_DESCENDANTS: &[(FoElement, &[FoElement])] = &[
+    // Section 6.6.9
+    (
+        FoElement::Leader,
+        &[
+            FoElement::Leader,
+            FoElement::InlineContainer,
+            FoElement::BlockContainer,
+            FoElement::Float,
+            FoElement::Footnote,
+            FoElement::Marker,
+        ],
+    ),
+    // Section 6.13.5
+    (
+        FoElement::Marker,
+        &[
+            FoElement::Marker,
+            FoElement::RetrieveMarker,
+            FoElement::RetrieveTableMarker,
+        ],
+    ),
+    // Section 6.12.2
+    (
+        FoElement::Float,
+        &[FoElement::Float, FoElement::Footnote, FoElement::Marker],
+    ),
+    // Section 6.12.3
+    (
+        FoElement::Footnote,
+        &[FoElement::Float, FoElement::Footnote, FoElement::Marker],
+    ),
+];
+
+/// Objects that must have one of these ancestors
+const REQUIRED_ANCESTORS: &[(FoElement, &[FoElement])] = &[
+    // Section 6.13.5
+    (FoElement::Marker, &[FoElement::Flow]),
+    // Section 6.13.6
+    (FoElement::RetrieveMarker, &[FoElement::StaticContent]),
+    // Section 6.13.7
+    (
+        FoElement::RetrieveTableMarker,
+        &[FoElement::TableHeader, FoElement::TableFooter],
+    ),
+    // Sections 6.13.8 and 6.13.9
+    (
+        FoElement::ChangeBarBegin,
+        &[FoElement::Flow, FoElement::StaticContent],
+    ),
+    (
+        FoElement::ChangeBarEnd,
+        &[FoElement::Flow, FoElement::StaticContent],
+    ),
+];
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::PropertyList;
 
     #[test]
-    fn test_valid_root_children() {
-        let root = FoNodeData::Root;
-        let layout = FoNodeData::LayoutMasterSet;
-        let page_seq = FoNodeData::PageSequence {
-            master_reference: String::from("test"),
-            format: "1".to_string(),
-            grouping_separator: None,
-            grouping_size: None,
-            properties: PropertyList::new(),
-        };
-
-        assert!(NestingValidator::can_contain(&root, &layout).is_ok());
-        assert!(NestingValidator::can_contain(&root, &page_seq).is_ok());
-    }
-
-    #[test]
-    fn test_invalid_root_child() {
-        let root = FoNodeData::Root;
-        let block = FoNodeData::Block {
-            properties: PropertyList::new(),
-        };
-
-        assert!(NestingValidator::can_contain(&root, &block).is_err());
-    }
-
-    #[test]
-    fn test_block_can_contain_text() {
-        let block = FoNodeData::Block {
-            properties: PropertyList::new(),
-        };
-        let text = FoNodeData::Text(String::from("Hello"));
-
-        assert!(NestingValidator::can_contain(&block, &text).is_ok());
-    }
-
-    #[test]
-    fn test_block_can_contain_inline() {
-        let block = FoNodeData::Block {
-            properties: PropertyList::new(),
-        };
-        let inline = FoNodeData::Inline {
-            properties: PropertyList::new(),
-        };
-
-        assert!(NestingValidator::can_contain(&block, &inline).is_ok());
-    }
-
-    #[test]
-    fn test_list_structure() {
-        let list_block = FoNodeData::ListBlock {
-            properties: PropertyList::new(),
-        };
-        let list_item = FoNodeData::ListItem {
-            properties: PropertyList::new(),
-        };
-        let list_label = FoNodeData::ListItemLabel {
-            properties: PropertyList::new(),
-        };
-        let block = FoNodeData::Block {
-            properties: PropertyList::new(),
-        };
-
-        // list-block can contain list-item
-        assert!(NestingValidator::can_contain(&list_block, &list_item).is_ok());
-
-        // list-item can contain list-item-label
-        assert!(NestingValidator::can_contain(&list_item, &list_label).is_ok());
-
-        // list-item-label can contain block
-        assert!(NestingValidator::can_contain(&list_label, &block).is_ok());
-
-        // list-block cannot contain block directly
-        assert!(NestingValidator::can_contain(&list_block, &block).is_err());
-    }
-
-    #[test]
-    fn test_table_structure() {
-        let table = FoNodeData::Table {
-            properties: PropertyList::new(),
-        };
-        let table_body = FoNodeData::TableBody {
-            properties: PropertyList::new(),
-        };
-        let table_row = FoNodeData::TableRow {
-            properties: PropertyList::new(),
-        };
-        let table_cell = FoNodeData::TableCell {
-            properties: PropertyList::new(),
-        };
-        let block = FoNodeData::Block {
-            properties: PropertyList::new(),
-        };
-
-        // Valid nesting
-        assert!(NestingValidator::can_contain(&table, &table_body).is_ok());
-        assert!(NestingValidator::can_contain(&table_body, &table_row).is_ok());
-        assert!(NestingValidator::can_contain(&table_row, &table_cell).is_ok());
-        assert!(NestingValidator::can_contain(&table_cell, &block).is_ok());
-
-        // Invalid nesting
-        assert!(NestingValidator::can_contain(&table, &table_row).is_err());
-        assert!(NestingValidator::can_contain(&table, &block).is_err());
-    }
-}
-
-#[cfg(test)]
-mod tests_extended {
-    use super::*;
-    use crate::PropertyList;
-
-    fn props() -> PropertyList<'static> {
-        PropertyList::new()
-    }
-
-    fn block() -> FoNodeData<'static> {
-        FoNodeData::Block {
-            properties: props(),
+    fn content_models_fit_into_a_level() {
+        for element in FoElement::all() {
+            let parts = element.content_model().particles.len();
+            assert!(parts <= Level::MAX_PARTS, "{element:?} has {parts}");
         }
     }
 
-    fn inline_node() -> FoNodeData<'static> {
-        FoNodeData::Inline {
-            properties: props(),
+    /// What is wrong with `child` as the first child of `parent`
+    fn violations(parent: &str, child: &str) -> Vec<Violation> {
+        let element = |name| {
+            let element = FoElement::parse(name);
+            Some(element.unwrap_or_else(|| panic!("test: {name}")))
+        };
+        let mut validator = NestingValidator::default();
+        validator.enter(element(parent));
+        validator.enter(element(child))
+    }
+
+    /// XSL-FO 1.1 sections 6.4 to 6.9 and 6.11
+    #[test]
+    fn children_that_are_allowed() {
+        for (parent, children) in [
+            (
+                "root",
+                &[
+                    "layout-master-set",
+                    "declarations",
+                    "bookmark-tree",
+                    "page-sequence",
+                    "page-sequence-wrapper",
+                ][..],
+            ),
+            (
+                "layout-master-set",
+                &["simple-page-master", "page-sequence-master", "flow-map"],
+            ),
+            (
+                "simple-page-master",
+                &[
+                    "region-body",
+                    "region-before",
+                    "region-after",
+                    "region-start",
+                    "region-end",
+                ],
+            ),
+            ("page-sequence", &["title", "static-content", "flow"]),
+            ("flow", &["block", "block-container", "table", "list-block"]),
+            (
+                "block",
+                &["block", "block-container", "inline", "external-graphic"],
+            ),
+            // Sections 6.6.7 and 6.9.2: (#PCDATA|%inline;|%block;)*. The
+            // validator used to reject blocks in both.
+            ("inline", &["inline", "block"]),
+            ("basic-link", &["inline", "block"]),
+            ("inline-container", &["block"]),
+            ("table-and-caption", &["table-caption", "table"]),
+            (
+                "table",
+                &["table-column", "table-header", "table-footer", "table-body"],
+            ),
+            ("table-body", &["table-row", "table-cell"]),
+            ("table-row", &["table-cell"]),
+            ("table-cell", &["block"]),
+            ("list-block", &["list-item"]),
+            ("list-item", &["list-item-label", "list-item-body"]),
+            ("list-item-label", &["block"]),
+            ("list-item-body", &["block"]),
+            ("multi-switch", &["multi-case"]),
+        ] {
+            for child in children {
+                assert_eq!(violations(parent, child), [], "{child} in {parent}");
+            }
         }
     }
 
-    fn text() -> FoNodeData<'static> {
-        FoNodeData::Text("hello".to_string())
+    #[test]
+    fn children_that_are_not_allowed() {
+        for (parent, children) in [
+            ("root", &["block", "inline", "flow"][..]),
+            ("layout-master-set", &["block"]),
+            ("simple-page-master", &["block"]),
+            ("page-sequence", &["block"]),
+            ("region-body", &["block"]),
+            ("region-before", &["block"]),
+            ("flow", &["inline"]),
+            ("inline-container", &["inline"]),
+            ("table", &["table-row", "table-cell", "block"]),
+            ("table-row", &["block"]),
+            ("list-block", &["block", "list-item-body"]),
+            ("list-item", &["block"]),
+            ("multi-switch", &["block"]),
+        ] {
+            for child in children {
+                let violations = violations(parent, child);
+                assert_eq!(violations.len(), 1, "{child} in {parent}");
+                let message = &violations[0].message;
+                let expected = format!("it is not allowed in fo:{parent}, ");
+                assert!(message.starts_with(&expected), "{message}");
+            }
+        }
     }
 
-    // -----------------------------------------------------------------------
-    // root element nesting
-    // -----------------------------------------------------------------------
+    /// What is wrong in elements in each other, from the outermost one on
+    fn nested(names: &[&str]) -> Vec<Violation> {
+        let mut validator = NestingValidator::default();
+        let element = |name| Some(FoElement::parse(name).expect("test: a name"));
+        let mut violations = Vec::new();
+        for name in names {
+            violations.extend(validator.enter(element(name)));
+        }
+        for _ in names {
+            violations.extend(validator.leave());
+        }
+        violations
+    }
 
+    /// Sections 6.13.5 and 6.13.7
     #[test]
-    fn test_root_can_contain_declarations() {
+    fn markers_in_tables() {
+        let retriever = "retrieve-table-marker";
+        for allowed in [
+            &["table-header", retriever][..],
+            &["table-footer", "table-row", retriever],
+            &[
+                "table-header",
+                "table-row",
+                "table-cell",
+                "block",
+                "inline",
+                retriever,
+            ],
+        ] {
+            assert_eq!(nested(allowed), [], "{allowed:?}");
+        }
+        // In the place of a header or footer
+        let missing = nested(&["table", retriever]);
+        assert_eq!(missing, [Violation::new("it needs fo:table-body")]);
+        for part in ["table-header", "table-footer", "table-row", "table-cell"] {
+            let mut validator = NestingValidator::default();
+            for name in ["flow", "marker"] {
+                validator.enter(FoElement::parse(name));
+            }
+            assert_eq!(validator.enter(FoElement::parse(part)), [], "{part}");
+        }
+        for (parents, message) in [
+            (
+                &["table-body", "table-row", "table-cell", "block"][..],
+                "it is only allowed in fo:table-header and fo:table-footer",
+            ),
+            (
+                &["table-caption", "block"],
+                "it is only allowed in fo:table-header and fo:table-footer",
+            ),
+        ] {
+            let path = [parents, &[retriever]].concat();
+            assert_eq!(nested(&path), [Violation::new(message)], "{parents:?}");
+        }
+        let mut validator = NestingValidator::default();
+        for name in ["flow", "table-header", "marker"] {
+            validator.enter(FoElement::parse(name));
+        }
+        let in_marker = validator.enter(FoElement::parse(retriever));
+        assert_eq!(in_marker.len(), 1);
+        let message = &in_marker[0].message;
         assert!(
-            NestingValidator::can_contain(&FoNodeData::Root, &FoNodeData::Declarations).is_ok()
+            message.starts_with("it is not allowed in fo:marker, "),
+            "{message}"
         );
     }
 
     #[test]
-    fn test_root_cannot_contain_flow() {
-        let flow = FoNodeData::Flow {
-            flow_name: "xsl-region-body".to_string(),
-            properties: props(),
-        };
-        assert!(NestingValidator::can_contain(&FoNodeData::Root, &flow).is_err());
-    }
-
-    #[test]
-    fn test_root_cannot_contain_inline() {
-        assert!(NestingValidator::can_contain(&FoNodeData::Root, &inline_node()).is_err());
-    }
-
-    // -----------------------------------------------------------------------
-    // layout-master-set
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_layout_master_set_can_contain_simple_page_master() {
-        let lms = FoNodeData::LayoutMasterSet;
-        let spm = FoNodeData::SimplePageMaster {
-            master_name: "A4".to_string(),
-            properties: props(),
-        };
-        assert!(NestingValidator::can_contain(&lms, &spm).is_ok());
-    }
-
-    #[test]
-    fn test_layout_master_set_can_contain_page_sequence_master() {
-        let lms = FoNodeData::LayoutMasterSet;
-        let psm = FoNodeData::PageSequenceMaster {
-            master_name: "alternating".to_string(),
-        };
-        assert!(NestingValidator::can_contain(&lms, &psm).is_ok());
-    }
-
-    #[test]
-    fn test_layout_master_set_cannot_contain_block() {
-        let lms = FoNodeData::LayoutMasterSet;
-        assert!(NestingValidator::can_contain(&lms, &block()).is_err());
-    }
-
-    // -----------------------------------------------------------------------
-    // simple-page-master regions
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_simple_page_master_can_contain_all_regions() {
-        let spm = FoNodeData::SimplePageMaster {
-            master_name: "A4".to_string(),
-            properties: props(),
-        };
-        let regions = vec![
-            FoNodeData::RegionBody {
-                properties: props(),
-            },
-            FoNodeData::RegionBefore {
-                properties: props(),
-            },
-            FoNodeData::RegionAfter {
-                properties: props(),
-            },
-            FoNodeData::RegionStart {
-                properties: props(),
-            },
-            FoNodeData::RegionEnd {
-                properties: props(),
-            },
-        ];
-        for region in &regions {
-            assert!(NestingValidator::can_contain(&spm, region).is_ok());
-        }
-    }
-
-    #[test]
-    fn test_simple_page_master_cannot_contain_block() {
-        let spm = FoNodeData::SimplePageMaster {
-            master_name: "A4".to_string(),
-            properties: props(),
-        };
-        assert!(NestingValidator::can_contain(&spm, &block()).is_err());
-    }
-
-    // -----------------------------------------------------------------------
-    // page-sequence
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_page_sequence_can_contain_flow_and_static() {
-        let ps = FoNodeData::PageSequence {
-            master_reference: "A4".to_string(),
-            format: "1".to_string(),
-            grouping_separator: None,
-            grouping_size: None,
-            properties: props(),
-        };
-        let flow = FoNodeData::Flow {
-            flow_name: "xsl-region-body".to_string(),
-            properties: props(),
-        };
-        let sc = FoNodeData::StaticContent {
-            flow_name: "xsl-region-before".to_string(),
-            properties: props(),
-        };
-        assert!(NestingValidator::can_contain(&ps, &flow).is_ok());
-        assert!(NestingValidator::can_contain(&ps, &sc).is_ok());
-    }
-
-    #[test]
-    fn test_page_sequence_cannot_contain_block() {
-        let ps = FoNodeData::PageSequence {
-            master_reference: "A4".to_string(),
-            format: "1".to_string(),
-            grouping_separator: None,
-            grouping_size: None,
-            properties: props(),
-        };
-        assert!(NestingValidator::can_contain(&ps, &block()).is_err());
-    }
-
-    // -----------------------------------------------------------------------
-    // flow / static-content
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_flow_can_contain_block_level_elements() {
-        let flow = FoNodeData::Flow {
-            flow_name: "xsl-region-body".to_string(),
-            properties: props(),
-        };
-        let list_block = FoNodeData::ListBlock {
-            properties: props(),
-        };
-        let table = FoNodeData::Table {
-            properties: props(),
-        };
-        assert!(NestingValidator::can_contain(&flow, &block()).is_ok());
-        assert!(NestingValidator::can_contain(&flow, &list_block).is_ok());
-        assert!(NestingValidator::can_contain(&flow, &table).is_ok());
-    }
-
-    #[test]
-    fn test_flow_cannot_contain_text_directly() {
-        let flow = FoNodeData::Flow {
-            flow_name: "xsl-region-body".to_string(),
-            properties: props(),
-        };
-        assert!(NestingValidator::can_contain(&flow, &text()).is_err());
-    }
-
-    // -----------------------------------------------------------------------
-    // block
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_block_can_contain_block_container() {
-        let block_container = FoNodeData::BlockContainer {
-            properties: props(),
-        };
-        assert!(NestingValidator::can_contain(&block(), &block_container).is_ok());
-    }
-
-    #[test]
-    fn test_block_can_contain_nested_block() {
-        assert!(NestingValidator::can_contain(&block(), &block()).is_ok());
-    }
-
-    // -----------------------------------------------------------------------
-    // inline
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_inline_can_contain_inline() {
-        assert!(NestingValidator::can_contain(&inline_node(), &inline_node()).is_ok());
-    }
-
-    #[test]
-    fn test_inline_can_contain_text() {
-        assert!(NestingValidator::can_contain(&inline_node(), &text()).is_ok());
-    }
-
-    #[test]
-    fn test_inline_cannot_contain_block() {
-        assert!(NestingValidator::can_contain(&inline_node(), &block()).is_err());
-    }
-
-    // -----------------------------------------------------------------------
-    // table structure
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_table_can_contain_header_and_footer() {
-        let table = FoNodeData::Table {
-            properties: props(),
-        };
-        assert!(NestingValidator::can_contain(
-            &table,
-            &FoNodeData::TableHeader {
-                properties: props()
-            }
-        )
-        .is_ok());
-        assert!(NestingValidator::can_contain(
-            &table,
-            &FoNodeData::TableFooter {
-                properties: props()
-            }
-        )
-        .is_ok());
-        assert!(NestingValidator::can_contain(
-            &table,
-            &FoNodeData::TableColumn {
-                properties: props()
-            }
-        )
-        .is_ok());
-    }
-
-    #[test]
-    fn test_table_cannot_contain_table_cell_directly() {
-        let table = FoNodeData::Table {
-            properties: props(),
-        };
-        assert!(NestingValidator::can_contain(
-            &table,
-            &FoNodeData::TableCell {
-                properties: props()
-            }
-        )
-        .is_err());
-    }
-
-    // -----------------------------------------------------------------------
-    // basic-link
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_basic_link_can_contain_inline() {
-        let link = FoNodeData::BasicLink {
-            internal_destination: None,
-            external_destination: Some("http://x.com".to_string()),
-            properties: props(),
-        };
-        assert!(NestingValidator::can_contain(&link, &inline_node()).is_ok());
-        assert!(NestingValidator::can_contain(&link, &text()).is_ok());
-    }
-
-    #[test]
-    fn test_basic_link_cannot_contain_block() {
-        let link = FoNodeData::BasicLink {
-            internal_destination: None,
-            external_destination: Some("http://x.com".to_string()),
-            properties: props(),
-        };
-        assert!(NestingValidator::can_contain(&link, &block()).is_err());
-    }
-
-    // -----------------------------------------------------------------------
-    // multi-switch / multi-case
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_multi_switch_can_contain_multi_case() {
-        let ms = FoNodeData::MultiSwitch {
-            properties: props(),
-        };
-        let mc = FoNodeData::MultiCase {
-            starting_state: "visible".to_string(),
-            properties: props(),
-        };
-        assert!(NestingValidator::can_contain(&ms, &mc).is_ok());
-    }
-
-    #[test]
-    fn test_multi_switch_cannot_contain_block() {
-        let ms = FoNodeData::MultiSwitch {
-            properties: props(),
-        };
-        assert!(NestingValidator::can_contain(&ms, &block()).is_err());
-    }
-
-    #[test]
-    fn test_multi_case_can_contain_block_and_inline() {
-        let mc = FoNodeData::MultiCase {
-            starting_state: "visible".to_string(),
-            properties: props(),
-        };
-        assert!(NestingValidator::can_contain(&mc, &block()).is_ok());
-        assert!(NestingValidator::can_contain(&mc, &inline_node()).is_ok());
-        assert!(NestingValidator::can_contain(&mc, &text()).is_ok());
-    }
-
-    // -----------------------------------------------------------------------
-    // regions do not contain children
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_regions_cannot_contain_children() {
-        let regions: Vec<FoNodeData> = vec![
-            FoNodeData::RegionBody {
-                properties: props(),
-            },
-            FoNodeData::RegionBefore {
-                properties: props(),
-            },
-            FoNodeData::RegionAfter {
-                properties: props(),
-            },
-            FoNodeData::RegionStart {
-                properties: props(),
-            },
-            FoNodeData::RegionEnd {
-                properties: props(),
-            },
-        ];
-        for region in &regions {
-            assert!(NestingValidator::can_contain(region, &block()).is_err());
-            assert!(NestingValidator::can_contain(region, &inline_node()).is_err());
-        }
-    }
-
-    // -----------------------------------------------------------------------
-    // inline-container
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_inline_container_can_contain_block() {
-        let ic = FoNodeData::InlineContainer {
-            properties: props(),
-        };
-        assert!(NestingValidator::can_contain(&ic, &block()).is_ok());
-        assert!(NestingValidator::can_contain(&ic, &text()).is_ok());
-    }
-
-    // -----------------------------------------------------------------------
-    // table-and-caption
-    // -----------------------------------------------------------------------
-
-    #[test]
-    fn test_table_and_caption_structure() {
-        let tac = FoNodeData::TableAndCaption {
-            properties: props(),
-        };
-        let caption = FoNodeData::TableCaption {
-            properties: props(),
-        };
-        let table = FoNodeData::Table {
-            properties: props(),
-        };
-        assert!(NestingValidator::can_contain(&tac, &caption).is_ok());
-        assert!(NestingValidator::can_contain(&tac, &table).is_ok());
-        assert!(NestingValidator::can_contain(&tac, &block()).is_err());
+    fn required_children_and_their_order() {
+        let mut validator = NestingValidator::default();
+        validator.enter(Some(FoElement::ListItem));
+        validator.enter(Some(FoElement::ListItemBody));
+        let missing = validator.leave();
+        assert_eq!(missing, [Violation::new("it needs a block-level child")]);
+        let misplaced = validator.enter(Some(FoElement::ListItemLabel));
+        let expected = "it must come before fo:list-item-body in fo:list-item";
+        assert_eq!(misplaced, [Violation::new(expected)]);
+        validator.leave();
+        assert_eq!(validator.leave(), []);
     }
 }

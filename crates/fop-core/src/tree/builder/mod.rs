@@ -3,1934 +3,810 @@
 //! Splits into:
 //! - `mod.rs` (this file): `FoTreeBuilder` struct, XML parsing loop, element lifecycle
 //! - `node_factory`: FO node creation from element names/attributes
-//! - `property_parser`: Property value parsing (length, color, gradient, etc.)
+//! - `capture`: Recording of XMP packets and foreign objects
+//! - `report`: Warnings about the element being built
+//! - `entries`: The elements of `pdf:catalog` and `pdf:info`
+//! - `events`: Where the events come from: the XML parser, or a program
 
+mod capture;
+mod entries;
+mod events;
 mod node_factory;
-mod property_parser;
+mod report;
 mod xmlns;
 
-use crate::properties::{PropertyId, PropertyList, PropertyValue};
-use crate::tree::{FoArena, FoNode, FoNodeData, NodeId};
-use crate::xml::XmlParser;
+use super::validation::NestingValidator;
+use crate::style::{corner_radius, Problems, StyleResolver};
+use crate::tree::accessibility::description_of_svg;
+use crate::tree::{
+    Accessibility, EmbeddedFile, FoNode, FoNodeData, FoTree, NamedDestination, NodeId,
+};
+use crate::xml::{Namespace, ParseLimits, XmlParser};
 use crate::{FopError, Result};
-use fop_types::Length;
-use quick_xml::events::Event;
-use std::collections::BTreeSet;
+use capture::FragmentRecorder;
+use entries::EntryReader;
+pub(super) use events::{Attributes, StartTag};
+pub use events::{ElementStart, FoEvents};
+use events::{Event, ParsedTag};
+use fop_types::{DiagnosticCode, Location};
+use oxixml_fo::FoElement;
+use quick_xml::events::Event as XmlEvent;
+use report::{excerpt, Report};
+use std::collections::HashSet;
 use std::io::BufRead;
+use std::sync::Arc;
 
-/// Namespace context captured when beginning to accumulate an XMP packet or
-/// foreign-object subtree.  Tracks everything needed to inject missing `xmlns:`
-/// declarations into the captured root element.
-struct CaptureNs {
-    /// Accumulated serialised XML (starts with the root element's open tag)
-    buffer: String,
-    /// Nesting depth inside the captured subtree (0 = inside the root element)
-    depth: usize,
-    /// Byte offset of the `>` character that closes the root open tag in `buffer`
-    root_close_byte: usize,
-    /// All namespace bindings in scope at the moment the root was opened
-    in_scope_at_start: Vec<(String, String)>,
-    /// Prefixes declared directly on the captured root element
-    declared_on_root: BTreeSet<String>,
-    /// All namespace prefixes referenced anywhere in the subtree (element + attr names)
-    used_in_subtree: BTreeSet<String>,
+/// What happens to the events of the subtree being read
+enum Mode {
+    /// They build formatting objects
+    Build,
+    /// They belong to an element that is ignored, with this many elements open
+    Skip { open: usize },
+    /// They are recorded as XML
+    Capture(FragmentRecorder, CaptureTarget),
+    /// They are entries of a dictionary of PDF
+    Entries(EntryReader, Dictionary),
+}
+
+/// Whose entries are read
+#[derive(Clone, Copy)]
+enum Dictionary {
+    Catalog,
+    Info,
+}
+
+/// The namespace of RDF, which XMP metadata is written in
+const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
+
+/// Where a recorded subtree goes
+#[derive(Clone, Copy)]
+enum CaptureTarget {
+    /// [`FoTree::xmp_packets`]
+    XmpPacket,
+    /// This `fo:instream-foreign-object`
+    ForeignObject(NodeId),
+}
+
+/// Character data of one text node, collected across comments, processing
+/// instructions, references and CDATA sections
+#[derive(Default)]
+struct PendingText {
+    text: String,
+    location: Option<Location>,
 }
 
 /// Builder for constructing FO trees from XML
-pub struct FoTreeBuilder<'a> {
-    arena: FoArena<'a>,
+///
+/// Input that is not well-formed, or is not an XSL-FO document, is an error with
+/// a line and column. Problems with single elements and values are not: they are
+/// recorded in [`FoTree::diagnostics`], and the document is built without them.
+pub struct FoTreeBuilder {
+    tree: FoTree,
+    styles: StyleResolver,
+    nesting: NestingValidator,
+    limits: ParseLimits,
     current_node: Option<NodeId>,
-    /// Depth counter for nested elements inside instream-foreign-object
-    foreign_object_depth: usize,
-    /// Buffer to collect raw XML content of instream-foreign-object
-    foreign_xml_buffer: String,
-    /// NodeId of the instream-foreign-object node being built
-    foreign_object_node: Option<NodeId>,
-    /// Nesting depth of non-FO elements outside fo:instream-foreign-object.
-    /// Tracks open tags so their matching close tags do not call end_element()
-    /// and corrupt the current_node pointer.  For example, children of
-    /// fo:declarations (e.g. x:xmpmeta / rdf:RDF) live here.
-    non_fo_depth: usize,
-    /// When non-None, we are inside an `<x:xmpmeta>` element and accumulating
-    /// the raw XML (including the root `<x:xmpmeta ...>` opening tag) into this
-    /// buffer.  The namespace context tracks which `xmlns:` declarations need
-    /// injecting when the packet is finalised.
-    xmp_buffer: Option<CaptureNs>,
-    /// Computed values of the [`INHERITED`] properties for each open element
-    inherited: Vec<Vec<(PropertyId, PropertyValue)>>,
+    /// The blocks around it that have had an `fo:initial-property-set`
+    first_lines: Vec<NodeId>,
+    /// The last object with an `fo:marker`, and the class names of its markers
+    marked: (Option<NodeId>, HashSet<String>),
+    mode: Mode,
+    text: PendingText,
+    /// Subjects of warnings that are given once in a document
+    reported: HashSet<String>,
 }
 
-/// Text properties that an element without a value of its own takes from its
-/// parent. Indents are inherited too, but the layout engine resolves those.
-const INHERITED: [PropertyId; 12] = [
-    PropertyId::Color,
-    PropertyId::FontFamily,
-    PropertyId::FontSize,
-    PropertyId::FontStretch,
-    PropertyId::FontStyle,
-    PropertyId::FontVariant,
-    PropertyId::FontWeight,
-    PropertyId::LetterSpacing,
-    PropertyId::LineHeight,
-    PropertyId::TextAlign,
-    PropertyId::TextTransform,
-    PropertyId::WordSpacing,
-];
-
-impl<'a> FoTreeBuilder<'a> {
+impl FoTreeBuilder {
     /// Create a new tree builder
     pub fn new() -> Self {
         Self {
-            arena: FoArena::new(),
+            tree: FoTree::new(),
+            styles: StyleResolver::new(),
+            nesting: NestingValidator::default(),
+            limits: ParseLimits::default(),
             current_node: None,
-            foreign_object_depth: 0,
-            foreign_xml_buffer: String::new(),
-            foreign_object_node: None,
-            non_fo_depth: 0,
-            xmp_buffer: None::<CaptureNs>,
-            inherited: Vec::new(),
+            first_lines: Vec::new(),
+            marked: (None, HashSet::new()),
+            mode: Mode::Build,
+            text: PendingText::default(),
+            reported: HashSet::new(),
         }
+    }
+
+    /// Set the limits that protect against hostile input
+    #[must_use = "this returns the builder"]
+    pub fn with_limits(mut self, limits: ParseLimits) -> Self {
+        self.limits = limits;
+        self
     }
 
     /// Parse an XSL-FO document and build the tree
-    pub fn parse<R: BufRead>(mut self, reader: R) -> Result<FoArena<'a>> {
-        let mut parser = XmlParser::new(reader);
+    ///
+    /// The document may be in any encoding that a byte order mark or the XML
+    /// declaration names. Use [`Self::parse_str`] for text that is decoded.
+    pub fn parse<R: BufRead>(self, reader: R) -> Result<FoTree> {
+        let parser = XmlParser::with_limits(reader, self.limits);
+        self.build(parser)
+    }
 
+    /// Parse an XSL-FO document held in a string and build the tree
+    ///
+    /// The encoding named in the XML declaration is ignored.
+    pub fn parse_str(self, document: &str) -> Result<FoTree> {
+        let parser = XmlParser::from_utf8(document.as_bytes(), self.limits);
+        self.build(parser)
+    }
+
+    /// Build the tree from events instead of text
+    #[must_use = "this returns what takes the events"]
+    pub fn events(self) -> FoEvents {
+        FoEvents::new(self)
+    }
+
+    fn build<R: BufRead>(mut self, mut parser: XmlParser<R>) -> Result<FoTree> {
         loop {
             let event = parser.read_event()?;
+            for (code, message, location) in parser.take_warnings() {
+                self.tree.diagnostics.warn(code, message, location);
+            }
 
-            // Push namespace scope BEFORE dispatch for Start/Empty elements.
-            // Empty elements also need push+pop since they open and close atomically.
-            match &event {
-                Event::Start(start) | Event::Empty(start) => {
-                    parser.push_namespace_scope(start);
-                }
+            // The scope of an element includes its own start and end tags. The
+            // parser reports empty elements as a start and an end tag.
+            if let XmlEvent::Start(start) = &event {
+                parser.push_namespace_scope(start);
+            }
+            self.xml_event(&event, &parser)?;
+            match event {
+                XmlEvent::End(_) => parser.pop_namespace_scope(),
+                XmlEvent::Eof => break,
                 _ => {}
             }
-
-            // Determine whether we need to pop after dispatch.
-            // End pops; Empty pops (was pushed above); Start does NOT pop.
-            let should_pop = matches!(&event, Event::End(_) | Event::Empty(_));
-
-            let result = self.dispatch_event(&event, &parser);
-
-            // Pop AFTER dispatch so the capture finaliser sees the correct scope on End.
-            if should_pop {
-                parser.pop_namespace_scope();
-            }
-
-            // Propagate any error from dispatch_event
-            result?;
-
-            if matches!(&event, Event::Eof) {
-                break;
-            }
         }
-
-        Ok(self.arena)
+        self.finish(parser.location())
     }
 
-    /// Dispatch a single parse event to the appropriate capture or FO handler.
-    fn dispatch_event<R: BufRead>(
-        &mut self,
-        event: &Event<'static>,
-        parser: &XmlParser<R>,
-    ) -> Result<()> {
-        // ── Block A: XMP packet capture ──────────────────────────────────────────
-        if self.xmp_buffer.is_some() {
-            return self.handle_xmp_event(event);
-        }
-
-        // ── Block B: foreign-object child capture ────────────────────────────────
-        if self.foreign_object_depth > 0 {
-            return self.handle_foreign_child_event(event);
-        }
-
-        // ── Block C: main FO parse ───────────────────────────────────────────────
-        match event {
-            Event::Start(start) => {
-                let (name, ns) = parser.extract_name(start)?;
-
-                if ns.is_fo() {
-                    self.start_element(&name, start, parser)?;
-                } else if self.foreign_object_node.is_some() {
-                    // Non-FO start inside instream-foreign-object root: begin child capture
-                    let raw = std::str::from_utf8(start.as_ref())
-                        .unwrap_or("")
-                        .to_string();
-                    self.foreign_xml_buffer.push('<');
-                    self.foreign_xml_buffer.push_str(&raw);
-                    self.foreign_xml_buffer.push('>');
-                    self.foreign_object_depth += 1;
-                } else {
-                    // Non-FO element outside instream-foreign-object (e.g. inside
-                    // fo:declarations).  Track depth so End events don't call end_element().
-                    self.non_fo_depth += 1;
-                    self.try_begin_xmp_capture(start, parser);
-                }
-            }
-            Event::Empty(start) => {
-                let (name, ns) = parser.extract_name(start)?;
-
-                if ns.is_fo() {
-                    self.start_element(&name, start, parser)?;
-                    self.end_element()?;
-                } else if self.foreign_object_node.is_some() {
-                    // Self-closing non-FO element inside foreign-object root
-                    let raw = std::str::from_utf8(start.as_ref())
-                        .unwrap_or("")
-                        .to_string();
-                    self.foreign_xml_buffer.push('<');
-                    self.foreign_xml_buffer.push_str(&raw);
-                    self.foreign_xml_buffer.push_str("/>");
-                }
-                // Non-FO empty element outside foreign-object: ignore (no depth change)
-            }
-            Event::End(_) => {
-                if self.foreign_object_node.is_some() && self.foreign_object_depth == 0 {
-                    // This End closes the fo:instream-foreign-object itself
-                    self.finalize_foreign_object();
-                }
-                // If inside a non-FO subtree, consume without popping current_node
-                if self.non_fo_depth > 0 {
-                    self.non_fo_depth -= 1;
-                    return Ok(());
-                }
-                self.end_element()?;
-            }
-            Event::Text(text) => {
-                let text_content = parser.extract_text(text)?;
-                let trimmed = text_content.trim();
-                if !trimmed.is_empty() {
-                    self.add_text(trimmed)?;
-                }
-            }
-            Event::CData(cdata) => {
-                let cdata_content = parser.extract_cdata(cdata)?;
-                if !cdata_content.is_empty() {
-                    self.add_text(&cdata_content)?;
-                }
-            }
-            _ => {}
-        }
-
-        Ok(())
-    }
-
-    /// Handle an event while inside the XMP packet capture mode.
-    fn handle_xmp_event(&mut self, event: &Event<'static>) -> Result<()> {
-        match event {
-            Event::Start(start) => {
-                let raw = std::str::from_utf8(start.as_ref())
-                    .unwrap_or("")
-                    .to_string();
-                if let Some(cap) = &mut self.xmp_buffer {
-                    cap.buffer.push('<');
-                    cap.buffer.push_str(&raw);
-                    cap.buffer.push('>');
-                    cap.depth += 1;
-                    xmlns::scan_prefixes_used(start, &mut cap.used_in_subtree);
-                }
-            }
-            Event::Empty(start) => {
-                let raw = std::str::from_utf8(start.as_ref())
-                    .unwrap_or("")
-                    .to_string();
-                if let Some(cap) = &mut self.xmp_buffer {
-                    cap.buffer.push('<');
-                    cap.buffer.push_str(&raw);
-                    cap.buffer.push_str("/>");
-                    xmlns::scan_prefixes_used(start, &mut cap.used_in_subtree);
-                }
-            }
-            Event::End(end) => {
-                let raw = std::str::from_utf8(end.as_ref()).unwrap_or("").to_string();
-                let depth = self.xmp_buffer.as_ref().map(|c| c.depth).unwrap_or(0);
-                if depth > 0 {
-                    if let Some(cap) = &mut self.xmp_buffer {
-                        cap.buffer.push_str("</");
-                        cap.buffer.push_str(&raw);
-                        cap.buffer.push('>');
-                        cap.depth -= 1;
-                    }
-                } else {
-                    // depth == 0: this End closes the root <x:xmpmeta>
-                    if let Some(mut cap) = self.xmp_buffer.take() {
-                        cap.buffer.push_str("</");
-                        cap.buffer.push_str(&raw);
-                        cap.buffer.push('>');
-
-                        // Compute which inherited prefixes need injecting
-                        let to_inject: Vec<(String, String)> = cap
-                            .used_in_subtree
-                            .iter()
-                            .filter(|p| !cap.declared_on_root.contains(*p))
-                            .filter_map(|p| {
-                                cap.in_scope_at_start
-                                    .iter()
-                                    .find(|(sp, _)| sp == p)
-                                    .map(|(sp, su)| (sp.clone(), su.clone()))
-                            })
-                            .collect();
-
-                        let decls_block = xmlns::render_xmlns_attrs(&to_inject);
-                        let patched = xmlns::inject_namespace_decls(
-                            &cap.buffer,
-                            &decls_block,
-                            cap.root_close_byte,
-                        );
-                        self.arena.xmp_packets.push(patched);
-                    }
-                    // The xmpmeta open tag counted as non_fo_depth +1; revert it.
-                    if self.non_fo_depth > 0 {
-                        self.non_fo_depth -= 1;
-                    }
-                }
-            }
-            Event::Text(text) => {
-                if let Some(cap) = &mut self.xmp_buffer {
-                    cap.buffer.push_str(&String::from_utf8_lossy(text));
-                }
-            }
-            Event::CData(cdata) => {
-                let raw = std::str::from_utf8(cdata.as_ref()).unwrap_or("");
-                if let Some(cap) = &mut self.xmp_buffer {
-                    cap.buffer.push_str("<![CDATA[");
-                    cap.buffer.push_str(raw);
-                    cap.buffer.push_str("]]>");
-                }
-            }
-            Event::Comment(comment) => {
-                let raw = std::str::from_utf8(comment.as_ref()).unwrap_or("");
-                if let Some(cap) = &mut self.xmp_buffer {
-                    cap.buffer.push_str("<!--");
-                    cap.buffer.push_str(raw);
-                    cap.buffer.push_str("-->");
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    /// Handle an event while inside a foreign-object child element capture.
-    fn handle_foreign_child_event(&mut self, event: &Event<'static>) -> Result<()> {
-        match event {
-            Event::Start(start) => {
-                let raw = std::str::from_utf8(start.as_ref())
-                    .unwrap_or("")
-                    .to_string();
-                self.foreign_xml_buffer.push('<');
-                self.foreign_xml_buffer.push_str(&raw);
-                self.foreign_xml_buffer.push('>');
-                self.foreign_object_depth += 1;
-            }
-            Event::Empty(start) => {
-                let raw = std::str::from_utf8(start.as_ref())
-                    .unwrap_or("")
-                    .to_string();
-                self.foreign_xml_buffer.push('<');
-                self.foreign_xml_buffer.push_str(&raw);
-                self.foreign_xml_buffer.push_str("/>");
-            }
-            Event::End(end) => {
-                self.foreign_object_depth -= 1;
-                if self.foreign_object_depth > 0 {
-                    let raw = std::str::from_utf8(end.as_ref()).unwrap_or("").to_string();
-                    self.foreign_xml_buffer.push_str("</");
-                    self.foreign_xml_buffer.push_str(&raw);
-                    self.foreign_xml_buffer.push('>');
-                }
-                // When depth returns to 0 the child root element is closed; nothing more to do here
-            }
-            Event::Text(text) => {
-                self.foreign_xml_buffer
-                    .push_str(&String::from_utf8_lossy(text));
-            }
-            Event::CData(cdata) => {
-                let raw = std::str::from_utf8(cdata.as_ref()).unwrap_or("");
-                self.foreign_xml_buffer.push_str("<![CDATA[");
-                self.foreign_xml_buffer.push_str(raw);
-                self.foreign_xml_buffer.push_str("]]>");
-            }
-            Event::Comment(comment) => {
-                let raw = std::str::from_utf8(comment.as_ref()).unwrap_or("");
-                self.foreign_xml_buffer.push_str("<!--");
-                self.foreign_xml_buffer.push_str(raw);
-                self.foreign_xml_buffer.push_str("-->");
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    /// Detect `<x:xmpmeta>` as a direct child of `fo:declarations` and start capture.
-    fn try_begin_xmp_capture<R: BufRead>(
-        &mut self,
-        start: &quick_xml::events::BytesStart<'_>,
-        parser: &XmlParser<R>,
-    ) {
-        let is_declarations_parent = self
-            .current_node
-            .and_then(|id| self.arena.get(id))
-            .map(|n| matches!(n.data, FoNodeData::Declarations))
-            .unwrap_or(false);
-
-        if !is_declarations_parent {
-            return;
-        }
-
-        let raw = std::str::from_utf8(start.as_ref())
-            .unwrap_or("")
-            .to_string();
-        // Check for xmpmeta (local-name only, after any prefix colon)
-        let local_name = raw
-            .split_once(':')
-            .map(|(_, local)| local)
-            .unwrap_or(raw.as_str());
-        // local_name may have attributes after the element name
-        let local_tag = local_name
-            .split_once(|c: char| c.is_ascii_whitespace())
-            .map(|(tag, _)| tag)
-            .unwrap_or(local_name);
-        if local_tag == "xmpmeta" {
-            let mut buf = String::new();
-            buf.push('<');
-            buf.push_str(&raw);
-            buf.push('>');
-            let root_close_byte = buf.len() - 1; // index of the final `>`
-
-            // Snapshot namespace scope (push_namespace_scope was already called
-            // for this element before dispatch_event was entered)
-            let in_scope_at_start = parser.snapshot_in_scope();
-            let declared_on_root = xmlns::declared_on_element(start);
-            let mut used_in_subtree = BTreeSet::new();
-            xmlns::scan_prefixes_used(start, &mut used_in_subtree);
-
-            self.xmp_buffer = Some(CaptureNs {
-                buffer: buf,
-                depth: 0,
-                root_close_byte,
-                in_scope_at_start,
-                declared_on_root,
-                used_in_subtree,
+    /// The tree, after the last event
+    fn finish(self, location: Location) -> Result<FoTree> {
+        if self.tree.is_empty() {
+            return Err(FopError::NotAnFoDocument {
+                found: "missing".to_string(),
+                location,
             });
         }
+        Ok(self.tree)
     }
 
-    /// Finalize the foreign object: store captured XML and clear state
-    fn finalize_foreign_object(&mut self) {
-        if let Some(node_id) = self.foreign_object_node.take() {
-            let xml = std::mem::take(&mut self.foreign_xml_buffer);
-            if let Some(node) = self.arena.get_mut(node_id) {
+    /// Handle an event of the parser.
+    fn xml_event<R: BufRead>(
+        &mut self,
+        event: &XmlEvent<'static>,
+        parser: &XmlParser<R>,
+    ) -> Result<()> {
+        // What is skipped is not even decoded.
+        if let Mode::Skip { .. } = self.mode {
+            match event {
+                XmlEvent::Start(_) => self.skip_start(),
+                XmlEvent::End(_) => self.skip_end(),
+                _ => {}
+            }
+            return Ok(());
+        }
+        let location = parser.location();
+        match event {
+            XmlEvent::Start(start) => {
+                self.event(&Event::Start(&ParsedTag { start, parser }), location)
+            }
+            XmlEvent::End(_) => self.event(&Event::End, location),
+            XmlEvent::Text(text) => self.event(&Event::Text(&parser.extract_text(text)?), location),
+            XmlEvent::GeneralRef(reference) => {
+                let text = parser.resolve_reference(reference)?;
+                self.event(&Event::Text(&text), location)
+            }
+            XmlEvent::CData(cdata) => {
+                self.event(&Event::CData(&parser.extract_cdata(cdata)?), location)
+            }
+            XmlEvent::Comment(comment) => {
+                self.event(&Event::Comment(&parser.extract_cdata(comment)?), location)
+            }
+            XmlEvent::PI(pi) => {
+                self.event(&Event::Instruction(&parser.extract_cdata(pi)?), location)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn skip_start(&mut self) {
+        if let Mode::Skip { open } = &mut self.mode {
+            *open += 1;
+        }
+    }
+
+    fn skip_end(&mut self) {
+        if let Mode::Skip { open } = &mut self.mode {
+            *open -= 1;
+            if *open == 0 {
+                self.mode = Mode::Build;
+            }
+        }
+    }
+
+    /// Handle an event according to the current mode.
+    fn event(&mut self, event: &Event<'_>, location: Location) -> Result<()> {
+        match &mut self.mode {
+            Mode::Skip { .. } => {
+                match event {
+                    Event::Start(_) => self.skip_start(),
+                    Event::End => self.skip_end(),
+                    _ => {}
+                }
+                return Ok(());
+            }
+            Mode::Capture(recorder, _) => {
+                if recorder.record(event)? {
+                    self.finish_capture();
+                }
+                return Ok(());
+            }
+            Mode::Entries(reader, dictionary) => {
+                if let Some(entries) = reader.record(event)? {
+                    let extensions = &mut self.tree.extensions;
+                    match dictionary {
+                        Dictionary::Catalog => extensions.catalog.extend(entries),
+                        Dictionary::Info => extensions.info.extend(entries),
+                    }
+                    for (message, location) in std::mem::take(&mut reader.problems) {
+                        let code = DiagnosticCode::UnsupportedExtensionElement;
+                        self.tree.diagnostics.warn(code, message, location);
+                    }
+                    self.mode = Mode::Build;
+                }
+                return Ok(());
+            }
+            Mode::Build => {}
+        }
+
+        match event {
+            Event::Start(start) => {
+                self.flush_text()?;
+                let (name, namespace) = start.name()?;
+                if self.current_node.is_none() && !(namespace.is_fo() && name == "root") {
+                    return Err(Self::not_fo(*start, &name));
+                }
+                if namespace.is_fo() {
+                    self.start_element(&name, *start)
+                } else {
+                    self.start_foreign_element(&name, *start)
+                }
+            }
+            Event::End => {
+                self.flush_text()?;
+                self.end_element();
+                Ok(())
+            }
+            Event::Text(text) | Event::CData(text) => {
+                self.add_characters(text, location);
+                Ok(())
+            }
+            // Comments and processing instructions do not end a run of text.
+            Event::Comment(_) | Event::Instruction(_) => Ok(()),
+        }
+    }
+
+    /// The error for documents whose root element is not `fo:root`
+    fn not_fo(start: &dyn StartTag, name: &str) -> FopError {
+        let found = match start.namespace_name() {
+            Some(uri) if !uri.is_empty() => format!("{{{uri}}}{name}"),
+            _ => format!("{name} in no namespace"),
+        };
+        FopError::NotAnFoDocument {
+            found,
+            location: start.location(),
+        }
+    }
+
+    /// Handle the start of an element that is not in the XSL-FO namespace.
+    fn start_foreign_element(&mut self, name: &str, start: &dyn StartTag) -> Result<()> {
+        let parent = self
+            .current_node
+            .and_then(|id| Some((id, self.tree.get(id)?)));
+        let target = match parent {
+            Some((id, node)) => match &node.data {
+                FoNodeData::InstreamForeignObject { foreign_xml, .. } if foreign_xml.is_empty() => {
+                    Some(CaptureTarget::ForeignObject(id))
+                }
+                FoNodeData::Declarations if name == "xmpmeta" => Some(CaptureTarget::XmpPacket),
+                // The element x:xmpmeta around it is optional (ISO 16684-1).
+                FoNodeData::Declarations
+                    if name == "RDF" && start.namespace_name().as_deref() == Some(RDF) =>
+                {
+                    Some(CaptureTarget::XmpPacket)
+                }
+                _ => None,
+            },
+            None => None,
+        };
+        if let Some(target) = target {
+            self.mode = Mode::Capture(FragmentRecorder::new(start)?, target);
+            return Ok(());
+        }
+        if self.start_extension(name, start)? {
+            return Ok(());
+        }
+
+        let qualified = start.qualified_name()?;
+        let subject = format!(
+            "{:?} {qualified}",
+            DiagnosticCode::UnsupportedExtensionElement
+        );
+        if self.reported.insert(subject) {
+            self.tree.diagnostics.warn(
+                DiagnosticCode::UnsupportedExtensionElement,
+                format!(
+                    "the element {qualified} is not supported here; it is ignored with its content"
+                ),
+                start.location(),
+            );
+        }
+        self.mode = Mode::Skip { open: 1 };
+        Ok(())
+    }
+
+    /// Handle an element of the extensions of Apache FOP that is about the whole document.
+    /// Returns false for all others.
+    fn start_extension(&mut self, name: &str, start: &dyn StartTag) -> Result<bool> {
+        let Some(parent) = self.current_node else {
+            return Ok(false);
+        };
+        let place = self.tree.get(parent).map(|node| &node.data);
+        let is_declared = matches!(place, Some(FoNodeData::Declarations));
+        let is_known_place = is_declared || matches!(place, Some(FoNodeData::Root));
+        let (_, namespace) = start.name()?;
+        let location = start.location();
+        match (namespace, name) {
+            (Namespace::FoxExtensions, "destination") if is_known_place => {
+                let id = self.extension_attribute(start, "internal-destination")?;
+                if let Some(id) = id {
+                    let destinations = &mut self.tree.extensions.destinations;
+                    destinations.push(NamedDestination { id, location });
+                }
+                self.mode = Mode::Skip { open: 1 };
+            }
+            (Namespace::PdfExtensions, "embedded-file") if is_declared => {
+                self.embedded_file(start, parent)?;
+                self.mode = Mode::Skip { open: 1 };
+            }
+            (Namespace::PdfExtensions, "catalog") if is_declared => {
+                self.mode = Mode::Entries(EntryReader::new(location), Dictionary::Catalog);
+            }
+            (Namespace::PdfExtensions, "info") if is_declared => {
+                self.mode = Mode::Entries(EntryReader::new(location), Dictionary::Info);
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    fn embedded_file(&mut self, start: &dyn StartTag, parent: NodeId) -> Result<()> {
+        let (filename, src) = (
+            self.extension_attribute(start, "filename")?,
+            self.extension_attribute(start, "src")?,
+        );
+        let (Some(filename), Some(src)) = (filename, src) else {
+            return Ok(());
+        };
+        let mut file = EmbeddedFile {
+            filename,
+            src,
+            description: None,
+            mime_type: None,
+            relationship: None,
+            parent,
+            location: start.location(),
+        };
+        for (name, value) in start.attributes()? {
+            let value = value.trim();
+            let value = (!value.is_empty()).then(|| value.to_string());
+            match name.as_str() {
+                "filename" | "src" => {}
+                "description" => file.description = value,
+                "mime-type" => file.mime_type = value,
+                "relationship" => file.relationship = value,
+                // Links to embedded files are always annotations of this kind.
+                "link-as-file-annotation" if value.as_deref() == Some("true") => {}
+                _ => self.tree.diagnostics.warn(
+                    DiagnosticCode::UnsupportedExtensionAttribute,
+                    format!("the attribute {name} of pdf:embedded-file has no effect"),
+                    file.location,
+                ),
+            }
+        }
+        self.tree.extensions.embedded_files.push(file);
+        Ok(())
+    }
+
+    /// An attribute that an extension element is useless without. If it is missing, that is
+    /// reported.
+    fn extension_attribute(
+        &mut self,
+        start: &dyn StartTag,
+        attribute: &str,
+    ) -> Result<Option<String>> {
+        let attributes = start.attributes()?;
+        let value = attributes.iter().find(|(name, _)| name == attribute);
+        let value = value.map(|(_, value)| value.trim().to_string());
+        let value = value.filter(|value| !value.is_empty());
+        if value.is_none() {
+            self.tree.diagnostics.warn(
+                DiagnosticCode::UnsupportedExtensionElement,
+                format!(
+                    "{} is ignored, because it has no {attribute}",
+                    start.qualified_name()?
+                ),
+                start.location(),
+            );
+        }
+        Ok(value)
+    }
+
+    /// Store the recorded subtree and return to building.
+    fn finish_capture(&mut self) {
+        let Mode::Capture(recorder, target) = std::mem::replace(&mut self.mode, Mode::Build) else {
+            return;
+        };
+        let xml = recorder.finish();
+        match target {
+            CaptureTarget::XmpPacket => self.tree.xmp_packets.push(xml),
+            CaptureTarget::ForeignObject(id) => {
+                let Some(node) = self.tree.get_mut(id) else {
+                    return;
+                };
                 if let FoNodeData::InstreamForeignObject { foreign_xml, .. } = &mut node.data {
+                    let access = node.accessibility.get_or_insert_default();
+                    if access.alternative_text.is_none() {
+                        access.alternative_text = description_of_svg(&xml);
+                    }
+                    if **access == Accessibility::default() {
+                        node.accessibility = None;
+                    }
                     *foreign_xml = xml;
                 }
             }
         }
     }
 
-    /// Handle start of an element
-    fn start_element(
-        &mut self,
-        name: &str,
-        start: &quick_xml::events::BytesStart,
-        parser: &XmlParser<impl BufRead>,
-    ) -> Result<()> {
-        let mut properties = PropertyList::new();
-
-        // Parse attributes into properties
-        let attributes = parser.extract_attributes(start)?;
-
-        // Extract the "id" attribute if present
-        let element_id = attributes
-            .iter()
-            .find(|(k, _)| k == "id")
-            .map(|(_, v)| v.clone());
-
-        // Populate properties from attributes
-        node_factory::populate_properties(&mut properties, &attributes)?;
-
-        // Validate all properties after parsing
-        properties.validate()?;
-        self.inherit(&mut properties);
-
-        // Handle xml:lang on fo:root for document language metadata
-        if name == "root" {
-            if let Some((_, lang)) = attributes
-                .iter()
-                .find(|(k, _)| k == "xml:lang" || k == "xml-lang")
-            {
-                self.arena.document_lang = Some(lang.clone());
-            }
+    /// Handle the start of a formatting object.
+    fn start_element(&mut self, name: &str, start: &dyn StartTag) -> Result<()> {
+        let location = start.location();
+        let parent = self.current_node.and_then(|id| self.tree.get(id));
+        if parent.is_some_and(|p| matches!(p.data, FoNodeData::InstreamForeignObject { .. })) {
+            // XSL-FO 1.1 section 6.6.6: the content is one element from a
+            // non-XSL namespace.
+            self.tree.diagnostics.warn(
+                DiagnosticCode::MisplacedContent,
+                format!("fo:{name} is not allowed in fo:instream-foreign-object and is ignored"),
+                location,
+            );
+            self.mode = Mode::Skip { open: 1 };
+            return Ok(());
         }
 
-        // Create the appropriate FO node
-        let node_data = node_factory::create_node_data(name, &attributes, properties)?;
-        let node = FoNode::new_with_id(node_data, element_id.clone());
-        let node_id = self.arena.add_node(node);
+        // Whatever is in a marker gets another style where it is retrieved, and the text after
+        // an fo:initial-property-set one in the first line.
+        let is_restyled = parent.is_some_and(|p| {
+            p.specified.is_some()
+                || matches!(p.data, FoNodeData::Marker { .. })
+                || self.current_node == self.first_lines.last().copied()
+        });
 
-        // Register the ID in the registry if present
-        if let Some(id) = element_id {
-            self.arena.id_registry_mut().register_id(id, node_id)?;
-        }
-
-        // Set up parent-child relationship
-        if let Some(parent_id) = self.current_node {
-            self.arena
-                .append_child(parent_id, node_id)
-                .map_err(FopError::Generic)?;
-        }
-
-        // If this is an instream-foreign-object, track the node for XML capture
-        if name == "instream-foreign-object" {
-            self.foreign_object_node = Some(node_id);
-            self.foreign_xml_buffer.clear();
-            self.foreign_object_depth = 0;
-        }
-
-        // Update current node
-        self.current_node = Some(node_id);
-
-        Ok(())
-    }
-
-    /// Give `properties` the computed text properties of the parent element, and
-    /// remember its own for its children.
-    fn inherit(&mut self, properties: &mut PropertyList) {
-        let parent = self.inherited.last();
-        let from_parent = |id: PropertyId| {
-            let (_, value) = parent?.iter().find(|(other, _)| *other == id)?;
-            Some(value.clone())
+        let mut attributes = start.attributes()?;
+        let element = FoElement::parse(name);
+        let mut report = Report {
+            diagnostics: &mut self.tree.diagnostics,
+            reported: &mut self.reported,
+            element: name,
+            location,
         };
-        let default_size = Length::from_pt(12.0);
-        let parent_size = from_parent(PropertyId::FontSize).and_then(|v| v.as_length());
-        // Relative values count from the parent, which a property list on its own
-        // does not know; they are inherited as the length that they come to.
-        let own_size = properties
-            .get(PropertyId::FontSize)
-            .ok()
-            .filter(|_| properties.is_explicit(PropertyId::FontSize));
-        if let (Some(size), Some(parent_size)) = (own_size, parent_size) {
-            let absolute = match size.as_percentage() {
-                Some(factor) => Some(factor.of(parent_size)),
-                None => size
-                    .as_relative_font_size()
-                    .and_then(|_| size.resolve_font_size(parent_size)),
-            };
-            if let Some(absolute) = absolute {
-                properties.set(PropertyId::FontSize, PropertyValue::Length(absolute));
+        let accessibility = Accessibility::take(&mut attributes, start, element, &mut report)?;
+        name_corners(&mut attributes, start, &mut report);
+        let find = |name: &str| {
+            let (_, value) = attributes.iter().find(|(key, _)| key == name)?;
+            Some(value.as_str())
+        };
+        for violation in self.nesting.enter(element) {
+            report.nesting(&violation);
+        }
+        let style = self.styles.start(element, &attributes, &mut report);
+        if self.tree.first_cmyk.is_none() {
+            let mut colours = attributes.iter().filter(|(name, _)| has_colour(name));
+            let cmyk = colours.find(|(_, value)| is_cmyk(value));
+            self.tree.first_cmyk = cmyk.map(|(_, value)| (excerpt(value), location));
+        }
+        if let Some(value) = find("xml:id").map(str::trim) {
+            // Both can be there, for a program that knows only one of them.
+            if find("id").map(str::trim) != Some(value) {
+                report.warn_once(
+                    DiagnosticCode::UnsupportedExtensionAttribute,
+                    "xml:id",
+                    "xml:id has no effect in XSL-FO; references go to the property id",
+                );
+            }
+        }
+        if name == "root" {
+            let given = find("xml:lang")
+                .or_else(|| find("xml-lang"))
+                .filter(|lang| !matches!(lang.trim(), "" | "none" | "inherit"));
+            // `language` and `country` say the same, and count more (XSL-FO 1.1, 7.31.24 and
+            // 5.2). An `xml:lang` stays as it is, so that a wrong one can be reported.
+            let language = &style.language;
+            let computed = language.to_tag().filter(|_| language.tag.is_none());
+            self.tree.document_lang = computed.or_else(|| given.map(str::to_string));
+        }
+        let node_data = node_factory::create_node_data(name, &attributes, &mut report);
+
+        if let FoNodeData::Marker { marker_class_name } = &node_data {
+            // Markers come before all other children, so that those of an object are together.
+            if self.marked.0 != self.current_node {
+                self.marked = (self.current_node, HashSet::new());
+            }
+            // Sections 6.13.5 and 7.25.1
+            if !self.marked.1.insert(marker_class_name.trim().to_string()) {
+                let reason = "another fo:marker of the same object has this name";
+                report.invalid("marker-class-name", marker_class_name, reason);
             }
         }
 
-        let mut computed = Vec::new();
-        for id in INHERITED {
-            let own = properties
-                .get(id)
-                .ok()
-                .filter(|v| properties.is_explicit(id) && !matches!(v, PropertyValue::Inherit));
-            let value = match own {
-                Some(value) => value,
-                None => {
-                    let Some(value) = from_parent(id) else {
-                        continue;
-                    };
-                    properties.set(id, value.clone());
-                    computed.push((id, value));
-                    continue;
-                }
-            };
-            let relative_to = match id {
-                PropertyId::FontSize => Some(parent_size.unwrap_or(default_size)),
-                PropertyId::LineHeight => Some(
-                    computed
-                        .iter()
-                        .find(|(other, _)| *other == PropertyId::FontSize)
-                        .and_then(|(_, v)| v.as_length())
-                        .unwrap_or(default_size),
+        let mut node = FoNode::new(node_data, style, location);
+        node.accessibility = accessibility;
+        // Stylesheets write id="" when they have no value.
+        node.id = find("id")
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        if let Some(id) = node
+            .id
+            .take_if(|id| self.tree.id_registry().has_id(id.as_str()))
+        {
+            self.tree.diagnostics.warn(
+                DiagnosticCode::DuplicateId,
+                format!(
+                    "fo:{name}: the id \"{}\" is used already; references go to its first use",
+                    excerpt(&id)
                 ),
-                _ => None,
-            };
-            let length = relative_to.and_then(|base| {
-                let factor = value.as_percentage().map(|p| p.of(base));
-                factor.or_else(|| {
-                    value.as_relative_font_size()?;
-                    value.resolve_font_size(base)
-                })
-            });
-            computed.push((id, length.map_or(value, PropertyValue::Length)));
+                location,
+            );
         }
-        self.inherited.push(computed);
-    }
 
-    /// Handle end of an element
-    fn end_element(&mut self) -> Result<()> {
-        self.inherited.pop();
-        if let Some(current) = self.current_node {
-            // Move back to parent
-            self.current_node = self.arena.get(current).and_then(|n| n.parent);
+        let base_uri = find("xml:base").map(Box::from);
+        let id = node.id.clone();
+        let keeps_context = matches!(
+            node.data,
+            FoNodeData::RetrieveMarker { .. }
+                | FoNodeData::RetrieveTableMarker { .. }
+                | FoNodeData::InitialPropertySet
+        );
+        let is_set = node.data == FoNodeData::InitialPropertySet;
+        self.first_lines
+            .extend(self.current_node.filter(|_| is_set));
+        if is_restyled {
+            node.specified = Some(attributes.into_boxed_slice());
         }
+        let node_id = self.tree.append(self.current_node, node)?;
+        if let Some(id) = id {
+            self.tree.id_registry_mut().register_id(id, node_id)?;
+        }
+        if let Some(uri) = base_uri {
+            self.tree.set_base_uri(node_id, uri);
+        }
+        if let Some(context) = self.styles.context().filter(|_| keeps_context) {
+            self.tree.set_retrieval(node_id, context);
+        }
+        self.current_node = Some(node_id);
         Ok(())
     }
 
-    /// Add text content to current node
-    fn add_text(&mut self, text: &str) -> Result<()> {
-        if let Some(parent_id) = self.current_node {
-            // Check if parent can contain text
-            if let Some(parent) = self.arena.get(parent_id) {
-                if parent.data.can_contain_text() {
-                    let text_node = FoNode::new(FoNodeData::Text(text.to_string()));
-                    let text_id = self.arena.add_node(text_node);
-                    self.arena
-                        .append_child(parent_id, text_id)
-                        .map_err(FopError::Generic)?;
-                }
+    /// Handle the end of a formatting object.
+    fn end_element(&mut self) {
+        // Nodes are entered and left in pairs: foreign elements are handled by
+        // the other modes.
+        self.styles.end();
+        let violations = self.nesting.leave();
+        if let Some(node) = self.current_node.and_then(|id| self.tree.get(id)) {
+            let name = node.data.element_name().to_string();
+            let mut report = Report {
+                location: node.location,
+                diagnostics: &mut self.tree.diagnostics,
+                reported: &mut self.reported,
+                element: &name,
+            };
+            for violation in violations {
+                report.nesting(&violation);
             }
         }
+        let is_ended = |block: &mut NodeId| Some(*block) == self.current_node;
+        while self.first_lines.pop_if(is_ended).is_some() {}
+        self.current_node = self
+            .current_node
+            .and_then(|current| self.tree.get(current))
+            .and_then(|node| node.parent);
+    }
+
+    /// Collect character data.
+    fn add_characters(&mut self, characters: &str, location: Location) {
+        self.text.location.get_or_insert(location);
+        self.text.text.push_str(characters);
+    }
+
+    /// Turn the collected character data into a text node.
+    ///
+    /// White space is kept wherever the content model has #PCDATA, because the
+    /// properties that govern it are not known yet. It is dropped elsewhere.
+    fn flush_text(&mut self) -> Result<()> {
+        let PendingText { mut text, location } = std::mem::take(&mut self.text);
+        let Some(parent_id) = self.current_node.filter(|_| !text.is_empty()) else {
+            return Ok(());
+        };
+        let Some(parent) = self.tree.get(parent_id) else {
+            return Ok(());
+        };
+
+        if !self.accepts_text(parent_id) {
+            if !text.chars().all(is_xml_space) {
+                let message = format!(
+                    "text is not allowed in fo:{} and is ignored: \"{}\"",
+                    parent.data.element_name(),
+                    excerpt(&text)
+                );
+                self.tree.diagnostics.warn(
+                    DiagnosticCode::MisplacedContent,
+                    message,
+                    location.unwrap_or_else(Location::unknown),
+                );
+            }
+            return Ok(());
+        }
+        if matches!(parent.data, FoNodeData::BookmarkTitle) {
+            // XSL-FO 1.1 section 6.11.3: a title is a string for the user agent,
+            // and none of the white space properties apply to it.
+            let words: Vec<&str> = text.split(is_xml_space).filter(|w| !w.is_empty()).collect();
+            text = words.join(" ");
+            if text.is_empty() {
+                return Ok(());
+            }
+        }
+
+        if !text.chars().all(is_xml_space) {
+            self.nesting.text();
+        }
+        let node = FoNode::new(
+            FoNodeData::Text(text),
+            Arc::clone(&parent.style),
+            location.unwrap_or_else(Location::unknown),
+        );
+        self.tree.append(Some(parent_id), node)?;
         Ok(())
+    }
+
+    /// Whether text is allowed in a node. Some objects allow only what their
+    /// parent does.
+    fn accepts_text(&self, mut id: NodeId) -> bool {
+        while let Some(node) = self.tree.get(id) {
+            let transparent = matches!(
+                node.data,
+                // XSL-FO 1.1 sections 6.13.3, 6.9.4 and 6.9.6
+                FoNodeData::Wrapper | FoNodeData::MultiCase { .. }
+            );
+            match node.parent {
+                Some(parent) if transparent => {
+                    // The content of a case or of the wrapper in multi-properties
+                    // is what the parent of the object around it allows.
+                    let around = self.tree.get(parent).filter(|p| {
+                        matches!(
+                            p.data,
+                            FoNodeData::MultiSwitch | FoNodeData::MultiProperties
+                        )
+                    });
+                    id = around.and_then(|p| p.parent).unwrap_or(parent);
+                }
+                _ => return node.data.can_contain_text(),
+            }
+        }
+        false
     }
 }
 
-impl<'a> Default for FoTreeBuilder<'a> {
+/// White space as XML defines it. Unlike `char::is_whitespace` this excludes the
+/// no-break space and the ideographic space, which are content.
+fn is_xml_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r')
+}
+
+impl Default for FoTreeBuilder {
     fn default() -> Self {
         Self::new()
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::PropertyId;
-    use std::io::Cursor;
+/// Whether the value of a property has a colour, or can have one among other things, as that
+/// of the shorthands has (XSL-FO 1.1, 7.31)
+fn has_colour(property: &str) -> bool {
+    let shorthands = [
+        "background",
+        "border",
+        "border-top",
+        "border-right",
+        "border-bottom",
+        "border-left",
+        "text-shadow",
+    ];
+    property == "color" || property.ends_with("-color") || shorthands.contains(&property)
+}
 
-    #[test]
-    fn test_parse_simple_document() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-</fo:root>"#;
-
-        let cursor = Cursor::new(xml);
-        let builder = FoTreeBuilder::new();
-        let arena = builder.parse(cursor).expect("test: should succeed");
-
-        assert!(!arena.is_empty());
-        assert_eq!(arena.len(), 4); // root, layout-master-set, simple-page-master, region-body
-    }
-
-    #[test]
-    fn test_parse_with_text() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow flow-name="xsl-region-body">
-            <fo:block>Hello World</fo:block>
-        </fo:flow>
-    </fo:page-sequence>
-</fo:root>"#;
-
-        let cursor = Cursor::new(xml);
-        let builder = FoTreeBuilder::new();
-        let arena = builder.parse(cursor).expect("test: should succeed");
-
-        // Should have: root, layout-master-set, simple-page-master, region-body,
-        //              page-sequence, flow, block, text
-        assert!(arena.len() >= 8);
-    }
-
-    #[test]
-    fn test_property_parsing() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4" page-width="210mm" page-height="297mm">
-            <fo:region-body margin="1in"/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-</fo:root>"#;
-
-        let cursor = Cursor::new(xml);
-        let builder = FoTreeBuilder::new();
-        let arena = builder.parse(cursor).expect("test: should succeed");
-
-        // Check that properties were parsed
-        for (_, node) in arena.iter() {
-            if let Some(props) = node.data.properties() {
-                // Properties should be accessible
-                let _ = props.get(PropertyId::PageWidth);
-            }
-        }
-    }
-
-    #[test]
-    fn test_parse_document_with_block_and_inline() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow flow-name="xsl-region-body">
-            <fo:block>
-                <fo:inline font-weight="bold">Bold text</fo:inline>
-                Normal text
-            </fo:block>
-        </fo:flow>
-    </fo:page-sequence>
-</fo:root>"#;
-
-        let cursor = Cursor::new(xml);
-        let builder = FoTreeBuilder::new();
-        let arena = builder.parse(cursor).expect("test: should succeed");
-
-        // Should have root, layout-master-set, simple-page-master, region-body,
-        // page-sequence, flow, block, inline, text nodes
-        assert!(arena.len() >= 8);
-    }
-
-    #[test]
-    fn test_parse_document_with_multiple_blocks() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow flow-name="xsl-region-body">
-            <fo:block>First block</fo:block>
-            <fo:block>Second block</fo:block>
-            <fo:block>Third block</fo:block>
-        </fo:flow>
-    </fo:page-sequence>
-</fo:root>"#;
-
-        let cursor = Cursor::new(xml);
-        let builder = FoTreeBuilder::new();
-        let arena = builder.parse(cursor).expect("test: should succeed");
-
-        // At least root, layout-master-set, simple-page-master, region-body,
-        // page-sequence, flow, 3 blocks (text nodes may or may not be separate)
-        assert!(arena.len() >= 9);
-    }
-
-    #[test]
-    fn test_parse_document_with_font_properties() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow flow-name="xsl-region-body">
-            <fo:block font-size="14pt" font-family="Arial" color="red">Styled text</fo:block>
-        </fo:flow>
-    </fo:page-sequence>
-</fo:root>"#;
-
-        let cursor = Cursor::new(xml);
-        let builder = FoTreeBuilder::new();
-        let result = builder.parse(cursor);
-        assert!(
-            result.is_ok(),
-            "Should parse document with font properties: {:?}",
-            result.err()
-        );
-
-        let arena = result.expect("test: should succeed");
-        assert!(arena.len() >= 7);
-    }
-
-    #[test]
-    fn test_parse_document_with_list() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow flow-name="xsl-region-body">
-            <fo:list-block>
-                <fo:list-item>
-                    <fo:list-item-label><fo:block>1.</fo:block></fo:list-item-label>
-                    <fo:list-item-body><fo:block>Item one</fo:block></fo:list-item-body>
-                </fo:list-item>
-            </fo:list-block>
-        </fo:flow>
-    </fo:page-sequence>
-</fo:root>"#;
-
-        let cursor = Cursor::new(xml);
-        let builder = FoTreeBuilder::new();
-        let result = builder.parse(cursor);
-        assert!(
-            result.is_ok(),
-            "Should parse list structure: {:?}",
-            result.err()
-        );
-    }
-
-    #[test]
-    fn test_parse_document_with_cdata() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow flow-name="xsl-region-body">
-            <fo:block><![CDATA[Text with <special> & chars]]></fo:block>
-        </fo:flow>
-    </fo:page-sequence>
-</fo:root>"#;
-
-        let cursor = Cursor::new(xml);
-        let builder = FoTreeBuilder::new();
-        let result = builder.parse(cursor);
-        // CDATA sections should be parsed without error
-        assert!(
-            result.is_ok(),
-            "Should parse CDATA sections: {:?}",
-            result.err()
-        );
-
-        let arena = result.expect("test: should succeed");
-        // Find text node with CDATA content
-        let has_cdata_text = arena.iter().any(|(_, node)| {
-            if let FoNodeData::Text(text) = &node.data {
-                text.contains("Text with")
-            } else {
-                false
-            }
-        });
-        assert!(
-            has_cdata_text,
-            "CDATA content should be stored as text node"
-        );
-    }
-
-    #[test]
-    fn test_parse_invalid_xml_returns_error() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:unclosed-element>
-    </fo:layout-master-set>
-</fo:root>"#;
-
-        let cursor = Cursor::new(xml);
-        let builder = FoTreeBuilder::new();
-        // Invalid XML (unclosed element) should return an error
-        // (Behavior depends on parser leniency)
-        let result = builder.parse(cursor);
-        // Just verify it doesn't panic - may succeed or fail
-        let _ = result;
-    }
-
-    #[test]
-    fn test_parse_document_with_multiple_page_sequences() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow flow-name="xsl-region-body">
-            <fo:block>Page 1 content</fo:block>
-        </fo:flow>
-    </fo:page-sequence>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow flow-name="xsl-region-body">
-            <fo:block>Page 2 content</fo:block>
-        </fo:flow>
-    </fo:page-sequence>
-</fo:root>"#;
-
-        let cursor = Cursor::new(xml);
-        let builder = FoTreeBuilder::new();
-        let result = builder.parse(cursor);
-        assert!(result.is_ok(), "Should parse multiple page sequences");
-    }
-
-    #[test]
-    fn test_parse_document_with_margin_property() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body margin-top="1cm" margin-bottom="2cm"/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-</fo:root>"#;
-
-        let cursor = Cursor::new(xml);
-        let builder = FoTreeBuilder::new();
-        let result = builder.parse(cursor);
-        assert!(result.is_ok(), "Should parse margin properties");
-    }
-
-    #[test]
-    fn test_parse_document_with_table() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow flow-name="xsl-region-body">
-            <fo:table>
-                <fo:table-body>
-                    <fo:table-row>
-                        <fo:table-cell>
-                            <fo:block>Cell content</fo:block>
-                        </fo:table-cell>
-                    </fo:table-row>
-                </fo:table-body>
-            </fo:table>
-        </fo:flow>
-    </fo:page-sequence>
-</fo:root>"#;
-
-        let cursor = Cursor::new(xml);
-        let builder = FoTreeBuilder::new();
-        let result = builder.parse(cursor);
-        assert!(
-            result.is_ok(),
-            "Should parse table structure: {:?}",
-            result.err()
-        );
-    }
-
-    #[test]
-    fn test_parse_document_is_not_empty() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-</fo:root>"#;
-
-        let cursor = Cursor::new(xml);
-        let builder = FoTreeBuilder::new();
-        let arena = builder.parse(cursor).expect("test: should succeed");
-
-        assert!(!arena.is_empty());
-        assert!(!arena.is_empty());
-    }
-
-    #[test]
-    fn test_parse_preserves_text_content() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow flow-name="xsl-region-body">
-            <fo:block>Hello World</fo:block>
-        </fo:flow>
-    </fo:page-sequence>
-</fo:root>"#;
-
-        let cursor = Cursor::new(xml);
-        let builder = FoTreeBuilder::new();
-        let arena = builder.parse(cursor).expect("test: should succeed");
-
-        // Find the text node
-        let text_found = arena
-            .iter()
-            .any(|(_, node)| matches!(&node.data, FoNodeData::Text(t) if t == "Hello World"));
-        assert!(text_found, "Text content should be preserved in tree");
-    }
-
-    #[test]
-    fn test_parse_document_with_whitespace_only_text_is_trimmed() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-</fo:root>"#;
-
-        let cursor = Cursor::new(xml);
-        let builder = FoTreeBuilder::new();
-        let arena = builder.parse(cursor).expect("test: should succeed");
-
-        // Whitespace-only text nodes should be stripped
-        let whitespace_only_text = arena.iter().any(|(_, node)| {
-            matches!(&node.data, FoNodeData::Text(t) if t.trim().is_empty() && !t.is_empty())
-        });
-        assert!(
-            !whitespace_only_text,
-            "Whitespace-only text nodes should be stripped"
-        );
-    }
-
-    #[test]
-    fn test_parse_document_with_processing_instruction() {
-        let xml = r#"<?xml version="1.0"?>
-<?fop-processor key="value"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-</fo:root>"#;
-
-        let cursor = Cursor::new(xml);
-        let builder = FoTreeBuilder::new();
-        let result = builder.parse(cursor);
-        // Processing instructions should not cause parse errors
-        assert!(
-            result.is_ok(),
-            "Processing instructions should be handled gracefully"
-        );
-    }
-
-    #[test]
-    fn test_parse_document_with_xml_comment() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <!-- This is a comment -->
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <!-- Page master comment -->
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-</fo:root>"#;
-
-        let cursor = Cursor::new(xml);
-        let builder = FoTreeBuilder::new();
-        let result = builder.parse(cursor);
-        assert!(result.is_ok(), "XML comments should be handled gracefully");
-    }
-
-    #[test]
-    fn test_parse_font_size_in_pts() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow flow-name="xsl-region-body">
-            <fo:block font-size="16pt">Large text</fo:block>
-        </fo:flow>
-    </fo:page-sequence>
-</fo:root>"#;
-
-        let cursor = Cursor::new(xml);
-        let builder = FoTreeBuilder::new();
-        let result = builder.parse(cursor);
-        assert!(result.is_ok());
-
-        let arena = result.expect("test: should succeed");
-        // Find the block node and verify its font-size
-        for (_, node) in arena.iter() {
-            if let FoNodeData::Block { properties } = &node.data {
-                if properties.is_explicit(PropertyId::FontSize) {
-                    let font_size = properties
-                        .get(PropertyId::FontSize)
-                        .expect("test: should succeed");
-                    if let Some(length) = font_size.as_length() {
-                        assert_eq!(length.to_pt(), 16.0);
+/// Whether the value of such a property has a colour in CMYK. Texts in quotation marks and
+/// addresses are not looked at.
+fn is_cmyk(value: &str) -> bool {
+    let value = value.to_ascii_lowercase();
+    let mut rest = value.as_str();
+    while let Some(start) = rest.find(['(', '"', '\'']) {
+        let (before, after) = rest.split_at(start);
+        let (mark, after) = after.split_at(1);
+        let skipped = |end: char| after.split_once(end).map_or("", |(_, after)| after);
+        rest = match mark {
+            "(" => {
+                let is_in_name = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
+                let name = before.trim_end();
+                match &name[name.trim_end_matches(is_in_name).len()..] {
+                    "cmyk" => return true,
+                    "rgb-icc" if after.split(')').next().is_some_and(|a| a.contains("#cmyk")) => {
+                        return true
                     }
+                    "url" => skipped(')'),
+                    _ => after,
                 }
             }
-        }
+            "\"" => skipped('"'),
+            _ => skipped('\''),
+        };
     }
-
-    #[test]
-    fn test_parse_color_property_red() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow flow-name="xsl-region-body">
-            <fo:block color="red">Red text</fo:block>
-        </fo:flow>
-    </fo:page-sequence>
-</fo:root>"#;
-
-        let cursor = Cursor::new(xml);
-        let builder = FoTreeBuilder::new();
-        let result = builder.parse(cursor);
-        assert!(result.is_ok(), "Should parse color properties");
-    }
-
-    #[test]
-    fn test_parse_hex_color_property() {
-        // Use rgb() format to avoid issues with # in raw strings
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow flow-name="xsl-region-body">
-            <fo:block color="red">Hex red text</fo:block>
-        </fo:flow>
-    </fo:page-sequence>
-</fo:root>"#;
-
-        let cursor = Cursor::new(xml);
-        let builder = FoTreeBuilder::new();
-        let result = builder.parse(cursor);
-        assert!(result.is_ok(), "Should parse color properties");
-    }
+    false
 }
 
-// ===== ADDITIONAL TESTS (new tests for builder) =====
+/// Gives the prefix `fox` to the attributes for rounded corners that are in the namespace of
+/// Apache FOP with another one, and takes out those that are in another namespace.
+fn name_corners(
+    attributes: &mut Vec<(String, String)>,
+    start: &dyn StartTag,
+    problems: &mut dyn Problems,
+) {
+    attributes.retain_mut(|(name, _)| {
+        let Some((prefix, local)) = name.split_once(':') else {
+            return true;
+        };
+        let local = format!("fox:{local}");
+        if corner_radius(&local).is_none() {
+            return true;
+        }
+        let namespaces = start.namespaces_in_scope();
+        let is_fox = |(known, uri): &(String, String)| known == prefix && uri == Namespace::FOX_URI;
+        if namespaces.iter().any(is_fox) {
+            *name = local;
+            return true;
+        }
+        problems.unknown(name);
+        false
+    });
+}
+
 #[cfg(test)]
-mod additional_tests {
-    use super::*;
-    use std::io::Cursor;
+mod tests;
 
-    fn make_minimal_fo(flow_content: &str) -> String {
-        format!(
-            r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow flow-name="xsl-region-body">
-            {}
-        </fo:flow>
-    </fo:page-sequence>
-</fo:root>"#,
-            flow_content
-        )
-    }
+#[cfg(test)]
+mod additional_tests;
 
-    #[test]
-    fn test_parse_block_with_all_font_properties() {
-        let xml = make_minimal_fo(
-            r#"<fo:block font-size="14pt" font-weight="bold" font-style="italic"
-                font-family="Times New Roman" color="navy">Styled text</fo:block>"#,
-        );
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(
-            result.is_ok(),
-            "Font properties should parse: {:?}",
-            result.err()
-        );
-    }
+#[cfg(test)]
+mod content_tests;
 
-    #[test]
-    fn test_parse_block_with_margin_properties() {
-        let xml = make_minimal_fo(
-            r#"<fo:block margin-top="10pt" margin-bottom="10pt"
-                margin-left="20pt" margin-right="20pt">Margins</fo:block>"#,
-        );
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "Margin properties: {:?}", result.err());
-    }
+#[cfg(test)]
+mod diagnostics_tests;
 
-    #[test]
-    fn test_parse_block_with_padding_properties() {
-        let xml = make_minimal_fo(
-            r#"<fo:block padding-top="5pt" padding-bottom="5pt"
-                padding-left="10pt" padding-right="10pt">Padding</fo:block>"#,
-        );
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "Padding properties: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_parse_block_with_border_properties() {
-        let xml = make_minimal_fo(
-            r#"<fo:block border-top-style="solid" border-top-width="1pt"
-                border-top-color="black">Border</fo:block>"#,
-        );
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "Border properties: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_parse_inline_elements() {
-        let xml = make_minimal_fo(
-            r#"<fo:block>Text with <fo:inline font-weight="bold">bold</fo:inline> part</fo:block>"#,
-        );
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "Inline element: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_parse_nested_blocks() {
-        let xml = make_minimal_fo(
-            r#"<fo:block>
-                <fo:block>Inner block 1</fo:block>
-                <fo:block>Inner block 2</fo:block>
-                <fo:block>Inner block 3</fo:block>
-            </fo:block>"#,
-        );
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "Nested blocks: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_parse_table_structure() {
-        let xml = make_minimal_fo(
-            r#"<fo:table>
-                <fo:table-column column-width="50pt"/>
-                <fo:table-column column-width="50pt"/>
-                <fo:table-body>
-                    <fo:table-row>
-                        <fo:table-cell><fo:block>Cell 1</fo:block></fo:table-cell>
-                        <fo:table-cell><fo:block>Cell 2</fo:block></fo:table-cell>
-                    </fo:table-row>
-                </fo:table-body>
-            </fo:table>"#,
-        );
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "Table structure: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_parse_list_structure() {
-        let xml = make_minimal_fo(
-            r#"<fo:list-block>
-                <fo:list-item>
-                    <fo:list-item-label end-indent="label-end()">
-                        <fo:block>1.</fo:block>
-                    </fo:list-item-label>
-                    <fo:list-item-body start-indent="body-start()">
-                        <fo:block>First item</fo:block>
-                    </fo:list-item-body>
-                </fo:list-item>
-            </fo:list-block>"#,
-        );
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "List structure: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_parse_external_graphic() {
-        let xml = make_minimal_fo(
-            r#"<fo:block><fo:external-graphic src="url('image.png')"/></fo:block>"#,
-        );
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "External graphic: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_parse_basic_link_internal() {
-        let xml = make_minimal_fo(
-            r#"<fo:block>
-                <fo:basic-link internal-destination="target">Link</fo:basic-link>
-            </fo:block>"#,
-        );
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "Basic link internal: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_parse_basic_link_external() {
-        let xml = make_minimal_fo(
-            r#"<fo:block>
-                <fo:basic-link external-destination="url('https://example.com')">URL</fo:basic-link>
-            </fo:block>"#,
-        );
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "Basic link external: {:?}", result.err());
-    }
-
-    /// Text of a document, and the color of its last block that has one.
-    fn text_of(xml: impl AsRef<[u8]>) -> Result<String> {
-        let tree = FoTreeBuilder::new().parse(Cursor::new(xml))?;
-        let texts = tree.iter().filter_map(|(_, node)| match &node.data {
-            FoNodeData::Text(text) => Some(text.clone()),
-            _ => None,
-        });
-        Ok(texts.collect())
-    }
-
-    #[test]
-    fn test_entities_of_the_document() {
-        let doctype = r##"<!DOCTYPE fo:root [<!ENTITY co "A &amp; B"><!ENTITY file SYSTEM "x"><!ENTITY to "https://example.com/?a=1&amp;b">]>"##;
-        let document = |body: &str| format!("{doctype}{}", make_minimal_fo(body));
-
-        let body = r#"<fo:block>By &co;, <fo:basic-link external-destination="&to;=2">&lt;&co;&gt;</fo:basic-link></fo:block>"#;
-        let text = text_of(document(body)).expect("test: parse");
-        assert_eq!(text, "By A & B,<A & B>");
-        let tree = FoTreeBuilder::new()
-            .parse(Cursor::new(document(body)))
-            .expect("test: parse");
-        let link = tree.iter().find_map(|(_, node)| match &node.data {
-            FoNodeData::BasicLink {
-                external_destination,
-                ..
-            } => external_destination.clone(),
-            _ => None,
-        });
-        assert_eq!(link.as_deref(), Some("https://example.com/?a=1&b=2"));
-
-        for body in ["<fo:block>&file;</fo:block>", "<fo:block>&nbsp;</fo:block>"] {
-            assert!(text_of(document(body)).is_err(), "{body}");
-        }
-    }
-
-    /// 100 KB of text for each of 1000 references
-    #[test]
-    fn test_entities_expand_within_bounds() {
-        let doctype = format!(
-            r#"<!DOCTYPE fo:root [<!ENTITY big "{}">]>"#,
-            "x".repeat(100_000)
-        );
-        let text = format!("<fo:block>{}</fo:block>", "&big;".repeat(1000));
-        assert!(text_of(format!("{doctype}{}", make_minimal_fo(&text))).is_err());
-        let links = r#"<fo:block id="&big;"/>"#.repeat(1000);
-        assert!(text_of(format!("{doctype}{}", make_minimal_fo(&links))).is_err());
-    }
-
-    /// Text in another encoding is an error, not text with wrong characters.
-    #[test]
-    fn test_documents_have_to_be_utf8() {
-        let document = make_minimal_fo("<fo:block>Über</fo:block>");
-        assert_eq!(text_of(&document).expect("test: parse"), "Über");
-        let latin1: Vec<u8> = document.chars().map(|c| c as u8).collect();
-        assert!(text_of(latin1).is_err());
-        let utf16: Vec<u8> = std::iter::once(0xFEFF)
-            .chain(document.encode_utf16())
-            .flat_map(u16::to_le_bytes)
-            .collect();
-        assert!(text_of(utf16).is_err());
-    }
-
-    #[test]
-    fn test_external_destinations_are_bare_uris() {
-        for written in [
-            "https://example.com/a(b)?c='d'",
-            "url(https://example.com/a(b)?c='d')",
-            "url( &quot;https://example.com/a(b)?c='d'&quot; )",
-        ] {
-            let xml = make_minimal_fo(&format!(
-                r#"<fo:block><fo:basic-link external-destination="{written}">URL</fo:basic-link></fo:block>"#
-            ));
-            let tree = FoTreeBuilder::new()
-                .parse(Cursor::new(xml))
-                .expect("test: parse");
-            let link = tree.iter().find_map(|(_, node)| match &node.data {
-                FoNodeData::BasicLink {
-                    external_destination,
-                    ..
-                } => external_destination.clone(),
-                _ => None,
-            });
-            assert_eq!(link.as_deref(), Some("https://example.com/a(b)?c='d'"));
-        }
-    }
-
-    #[test]
-    fn test_parse_page_number_inline() {
-        let xml = make_minimal_fo(r#"<fo:block>Page <fo:page-number/></fo:block>"#);
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "Page number: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_parse_page_number_citation() {
-        let xml = make_minimal_fo(
-            r#"<fo:block>See page <fo:page-number-citation ref-id="target"/></fo:block>"#,
-        );
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "Page number citation: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_parse_leader_dots() {
-        let xml =
-            make_minimal_fo(r#"<fo:block>Chapter<fo:leader leader-pattern="dots"/>10</fo:block>"#);
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "Leader: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_parse_footnote() {
-        let xml = make_minimal_fo(
-            r#"<fo:block>Text<fo:footnote>
-                <fo:inline font-size="8pt" vertical-align="super">1</fo:inline>
-                <fo:footnote-body>
-                    <fo:block font-size="8pt">Footnote text</fo:block>
-                </fo:footnote-body>
-            </fo:footnote></fo:block>"#,
-        );
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "Footnote: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_parse_block_container() {
-        let xml = make_minimal_fo(
-            r#"<fo:block-container width="100pt" height="100pt">
-                <fo:block>Inside block container</fo:block>
-            </fo:block-container>"#,
-        );
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "Block container: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_parse_bookmark_tree() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-    <fo:bookmark-tree>
-        <fo:bookmark internal-destination="ch1">
-            <fo:bookmark-title>Chapter 1</fo:bookmark-title>
-        </fo:bookmark>
-    </fo:bookmark-tree>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow flow-name="xsl-region-body">
-            <fo:block id="ch1">Chapter 1 content</fo:block>
-        </fo:flow>
-    </fo:page-sequence>
-</fo:root>"#;
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "Bookmark tree: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_parse_document_with_static_content() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-before extent="20mm"/>
-            <fo:region-body/>
-            <fo:region-after extent="20mm"/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-    <fo:page-sequence master-reference="A4">
-        <fo:static-content flow-name="xsl-region-before">
-            <fo:block>Header text</fo:block>
-        </fo:static-content>
-        <fo:static-content flow-name="xsl-region-after">
-            <fo:block>Footer text</fo:block>
-        </fo:static-content>
-        <fo:flow flow-name="xsl-region-body">
-            <fo:block>Body content</fo:block>
-        </fo:flow>
-    </fo:page-sequence>
-</fo:root>"#;
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "Static content: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_parse_document_returns_non_empty_arena() {
-        let xml = make_minimal_fo("<fo:block>Content</fo:block>");
-        let cursor = Cursor::new(xml);
-        let arena = FoTreeBuilder::new()
-            .parse(cursor)
-            .expect("test: should succeed");
-        assert!(!arena.is_empty(), "Arena should not be empty after parsing");
-    }
-
-    #[test]
-    fn test_parse_document_root_is_fo_root() {
-        let xml = make_minimal_fo("<fo:block>Content</fo:block>");
-        let cursor = Cursor::new(xml);
-        let arena = FoTreeBuilder::new()
-            .parse(cursor)
-            .expect("test: should succeed");
-        let (_, root_node) = arena.root().expect("Should have root node");
-        assert!(matches!(root_node.data, FoNodeData::Root));
-    }
-
-    #[test]
-    fn test_parse_document_with_text_align_center() {
-        let xml = make_minimal_fo(r#"<fo:block text-align="center">Centered</fo:block>"#);
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "text-align center: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_parse_document_with_text_align_justify() {
-        let xml = make_minimal_fo(r#"<fo:block text-align="justify">Justified</fo:block>"#);
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "text-align justify: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_parse_line_height_property() {
-        let xml = make_minimal_fo(r#"<fo:block line-height="1.5">Text</fo:block>"#);
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "line-height: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_parse_keep_together_property() {
-        let xml = make_minimal_fo(
-            r#"<fo:block keep-together.within-page="always">Kept together</fo:block>"#,
-        );
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "keep-together: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_parse_background_color_property() {
-        let xml = make_minimal_fo(r#"<fo:block background-color="yellow">Highlighted</fo:block>"#);
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "background-color: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_parse_multiple_page_sequences_with_content() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow flow-name="xsl-region-body">
-            <fo:block>Page sequence 1</fo:block>
-        </fo:flow>
-    </fo:page-sequence>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow flow-name="xsl-region-body">
-            <fo:block>Page sequence 2</fo:block>
-        </fo:flow>
-    </fo:page-sequence>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow flow-name="xsl-region-body">
-            <fo:block>Page sequence 3</fo:block>
-        </fo:flow>
-    </fo:page-sequence>
-</fo:root>"#;
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(
-            result.is_ok(),
-            "Multiple page sequences: {:?}",
-            result.err()
-        );
-    }
-
-    #[test]
-    fn test_parse_missing_flow_name_is_error() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow>
-            <fo:block>No flow-name attribute</fo:block>
-        </fo:flow>
-    </fo:page-sequence>
-</fo:root>"#;
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_err(), "Missing flow-name should be an error");
-    }
-
-    #[test]
-    fn test_parse_missing_master_name_is_error() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-    <fo:layout-master-set>
-        <fo:simple-page-master>
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow flow-name="xsl-region-body">
-            <fo:block>Text</fo:block>
-        </fo:flow>
-    </fo:page-sequence>
-</fo:root>"#;
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_err(), "Missing master-name should be an error");
-    }
-
-    #[test]
-    fn test_parse_xml_lang_sets_document_lang() {
-        let xml = r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" xml:lang="en">
-    <fo:layout-master-set>
-        <fo:simple-page-master master-name="A4">
-            <fo:region-body/>
-        </fo:simple-page-master>
-    </fo:layout-master-set>
-    <fo:page-sequence master-reference="A4">
-        <fo:flow flow-name="xsl-region-body">
-            <fo:block>English text</fo:block>
-        </fo:flow>
-    </fo:page-sequence>
-</fo:root>"#;
-        let cursor = Cursor::new(xml);
-        let arena = FoTreeBuilder::new()
-            .parse(cursor)
-            .expect("test: should succeed");
-        assert_eq!(arena.document_lang, Some("en".to_string()));
-    }
-
-    #[test]
-    fn test_parse_document_without_lang_has_none() {
-        let xml = make_minimal_fo("<fo:block>Text</fo:block>");
-        let cursor = Cursor::new(xml);
-        let arena = FoTreeBuilder::new()
-            .parse(cursor)
-            .expect("test: should succeed");
-        assert!(arena.document_lang.is_none());
-    }
-
-    #[test]
-    fn test_parse_cdata_in_block() {
-        let xml = make_minimal_fo(r#"<fo:block><![CDATA[<special> & content]]></fo:block>"#);
-        let cursor = Cursor::new(xml);
-        let result = FoTreeBuilder::new().parse(cursor);
-        assert!(result.is_ok(), "CDATA in block: {:?}", result.err());
-    }
-
-    #[test]
-    fn test_xmp_packet_captured_from_declarations() {
-        let xml = r##"<?xml version="1.0" encoding="utf-8"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-  <fo:layout-master-set>
-    <fo:simple-page-master master-name="A4" page-width="210mm" page-height="297mm">
-      <fo:region-body margin="2cm"/>
-    </fo:simple-page-master>
-  </fo:layout-master-set>
-  <fo:declarations>
-    <x:xmpmeta xmlns:x="adobe:ns:meta/">
-      <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-        <rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" rdf:about="">
-          <dc:title>
-            <rdf:Alt><rdf:li xml:lang="x-default">Test Invoice</rdf:li></rdf:Alt>
-          </dc:title>
-        </rdf:Description>
-      </rdf:RDF>
-    </x:xmpmeta>
-  </fo:declarations>
-  <fo:page-sequence master-reference="A4">
-    <fo:flow flow-name="xsl-region-body">
-      <fo:block>Hello.</fo:block>
-    </fo:flow>
-  </fo:page-sequence>
-</fo:root>"##;
-
-        let cursor = Cursor::new(xml);
-        let arena = FoTreeBuilder::new()
-            .parse(cursor)
-            .expect("FO with fo:declarations + XMP metadata should parse successfully");
-
-        // Verify the XMP packet was captured
-        assert_eq!(
-            arena.xmp_packets.len(),
-            1,
-            "Should have exactly one XMP packet captured from fo:declarations"
-        );
-
-        let packet = &arena.xmp_packets[0];
-        assert!(
-            packet.contains("xmpmeta"),
-            "XMP packet should contain the xmpmeta element: {}",
-            packet
-        );
-        assert!(
-            packet.contains("Test Invoice"),
-            "XMP packet should contain the dc:title value: {}",
-            packet
-        );
-
-        // Verify the document also has the correct page-sequence structure
-        let page_seq_count = arena
-            .iter()
-            .filter(|(_, n)| matches!(n.data, FoNodeData::PageSequence { .. }))
-            .count();
-        assert_eq!(
-            page_seq_count, 1,
-            "Document should have exactly one page-sequence"
-        );
-    }
-
-    // ===== XMP NAMESPACE INHERITANCE TESTS =====
-
-    fn make_fo_with_declarations(declarations_content: &str) -> String {
-        format!(
-            r#"<?xml version="1.0"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"
-         xmlns:x="adobe:ns:meta/"
-         xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
-         xmlns:dc="http://purl.org/dc/elements/1.1/">
-  <fo:layout-master-set>
-    <fo:simple-page-master master-name="A4" page-height="297mm" page-width="210mm">
-      <fo:region-body/>
-    </fo:simple-page-master>
-  </fo:layout-master-set>
-  <fo:declarations>
-    {}
-  </fo:declarations>
-  <fo:page-sequence master-reference="A4">
-    <fo:flow flow-name="xsl-region-body">
-      <fo:block>Hello.</fo:block>
-    </fo:flow>
-  </fo:page-sequence>
-</fo:root>"#,
-            declarations_content
-        )
-    }
-
-    #[test]
-    fn test_xmp_namespace_inheritance_captures_inherited_xmlns() {
-        // xmlns:x, xmlns:rdf, xmlns:dc declared on fo:root only — NOT on x:xmpmeta
-        let fo = make_fo_with_declarations(
-            r#"<x:xmpmeta>
-      <rdf:RDF>
-        <rdf:Description rdf:about="">
-          <dc:title>
-            <rdf:Alt><rdf:li xml:lang="x-default">Test Invoice</rdf:li></rdf:Alt>
-          </dc:title>
-        </rdf:Description>
-      </rdf:RDF>
-    </x:xmpmeta>"#,
-        );
-
-        let cursor = Cursor::new(fo);
-        let arena = FoTreeBuilder::new()
-            .parse(cursor)
-            .expect("FO with inherited xmlns should parse");
-
-        assert_eq!(arena.xmp_packets.len(), 1, "should have one XMP packet");
-        let packet = &arena.xmp_packets[0];
-
-        // All three prefixes must be declared on the captured root
-        assert!(packet.contains("xmlns:x="), "missing xmlns:x in: {packet}");
-        assert!(
-            packet.contains("xmlns:rdf="),
-            "missing xmlns:rdf in: {packet}"
-        );
-        assert!(
-            packet.contains("xmlns:dc="),
-            "missing xmlns:dc in: {packet}"
-        );
-
-        // Must not duplicate — each prefix appears exactly once
-        assert_eq!(
-            packet.matches("xmlns:x=").count(),
-            1,
-            "xmlns:x duplicated in: {packet}"
-        );
-        assert_eq!(
-            packet.matches("xmlns:rdf=").count(),
-            1,
-            "xmlns:rdf duplicated in: {packet}"
-        );
-        assert_eq!(
-            packet.matches("xmlns:dc=").count(),
-            1,
-            "xmlns:dc duplicated in: {packet}"
-        );
-    }
-
-    #[test]
-    fn test_xmp_well_formed_via_ns_reader() {
-        // Same FO as above — after capture, feed the packet to NsReader
-        // and assert no undefined prefixes
-        let fo = make_fo_with_declarations(
-            r#"<x:xmpmeta>
-      <rdf:RDF>
-        <rdf:Description rdf:about="">
-          <dc:title><rdf:Alt><rdf:li xml:lang="x-default">Invoice</rdf:li></rdf:Alt></dc:title>
-        </rdf:Description>
-      </rdf:RDF>
-    </x:xmpmeta>"#,
-        );
-
-        let cursor = Cursor::new(fo);
-        let arena = FoTreeBuilder::new()
-            .parse(cursor)
-            .expect("FO with inherited xmlns should parse");
-
-        let packet = &arena.xmp_packets[0];
-
-        use quick_xml::name::ResolveResult;
-        use quick_xml::NsReader;
-        let mut ns_reader = NsReader::from_str(packet);
-        ns_reader.config_mut().trim_text(true);
-        let mut buf = Vec::new();
-        loop {
-            match ns_reader.read_resolved_event_into(&mut buf) {
-                Ok((ResolveResult::Unknown(prefix), _)) => {
-                    panic!(
-                        "undefined prefix in captured XMP packet: {:?}",
-                        std::str::from_utf8(&prefix)
-                    );
-                }
-                Ok((_, quick_xml::events::Event::Eof)) => break,
-                Ok(_) => {}
-                Err(e) => panic!("parse error in captured XMP packet: {e}"),
-            }
-            buf.clear();
-        }
-    }
-
-    #[test]
-    fn test_xmp_capture_round_trips_cdata() {
-        // xmlns:x and xmlns:rdf declared on xmpmeta directly (no inheritance needed)
-        let fo = make_fo_with_declarations(
-            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-      <rdf:RDF><![CDATA[<not-an-element/>]]></rdf:RDF>
-    </x:xmpmeta>"#,
-        );
-
-        let cursor = Cursor::new(fo);
-        let arena = FoTreeBuilder::new()
-            .parse(cursor)
-            .expect("FO with CDATA in XMP should parse");
-
-        assert_eq!(arena.xmp_packets.len(), 1);
-        assert!(
-            arena.xmp_packets[0].contains("<![CDATA[<not-an-element/>]]>"),
-            "CDATA dropped: {}",
-            arena.xmp_packets[0]
-        );
-    }
-
-    #[test]
-    fn test_xmp_capture_round_trips_comment() {
-        let fo = make_fo_with_declarations(
-            r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-      <!-- intentional comment -->
-      <rdf:RDF/>
-    </x:xmpmeta>"#,
-        );
-
-        let cursor = Cursor::new(fo);
-        let arena = FoTreeBuilder::new()
-            .parse(cursor)
-            .expect("FO with comment in XMP should parse");
-
-        assert_eq!(arena.xmp_packets.len(), 1);
-        let packet = &arena.xmp_packets[0];
-        // Comment content should be preserved (with or without surrounding spaces depending on trim)
-        assert!(
-            packet.contains("<!-- intentional comment -->")
-                || packet.contains("<!--intentional comment-->")
-                || packet.contains("<!-- intentional comment-->")
-                || packet.contains("<!--intentional comment -->"),
-            "comment dropped: {packet}"
-        );
-    }
-
-    #[test]
-    fn test_xmp_no_injection_when_all_declared_locally() {
-        // When all prefixes are declared on the xmpmeta root itself, no injection needed.
-        // The canary test already covers this; this test makes it explicit.
-        let fo = r##"<?xml version="1.0" encoding="utf-8"?>
-<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
-  <fo:layout-master-set>
-    <fo:simple-page-master master-name="A4" page-width="210mm" page-height="297mm">
-      <fo:region-body margin="2cm"/>
-    </fo:simple-page-master>
-  </fo:layout-master-set>
-  <fo:declarations>
-    <x:xmpmeta xmlns:x="adobe:ns:meta/">
-      <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
-        <rdf:Description xmlns:dc="http://purl.org/dc/elements/1.1/" rdf:about="">
-          <dc:title>Local Decl Test</dc:title>
-        </rdf:Description>
-      </rdf:RDF>
-    </x:xmpmeta>
-  </fo:declarations>
-  <fo:page-sequence master-reference="A4">
-    <fo:flow flow-name="xsl-region-body">
-      <fo:block>Hello.</fo:block>
-    </fo:flow>
-  </fo:page-sequence>
-</fo:root>"##;
-
-        let cursor = Cursor::new(fo);
-        let arena = FoTreeBuilder::new()
-            .parse(cursor)
-            .expect("locally-declared prefixes should parse");
-
-        assert_eq!(arena.xmp_packets.len(), 1);
-        let packet = &arena.xmp_packets[0];
-        // xmlns:x is declared on the root — count must remain exactly 1 (no injection)
-        assert_eq!(
-            packet.matches("xmlns:x=").count(),
-            1,
-            "xmlns:x must appear exactly once (no double-injection): {packet}"
-        );
-        assert!(
-            packet.contains("Local Decl Test"),
-            "content preserved: {packet}"
-        );
-    }
-}
+#[cfg(test)]
+mod events_tests;

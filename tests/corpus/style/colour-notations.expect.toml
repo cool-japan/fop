@@ -1,0 +1,62 @@
+summary = """
+Text colour in all common notations (XSL-FO 1.1, 5.9.11 and 5.10.2). User-reported
+defect: colour."""
+
+[[check]]
+kind = "style"
+word = "C1"
+colour = "#ff0000"
+derivation = "color=\"red\": CSS name."
+
+[[check]]
+kind = "style"
+word = "C2"
+colour = "#ff0000"
+derivation = "color=\"#f00\": three digits are doubled."
+
+[[check]]
+kind = "style"
+word = "C3"
+colour = "#0000ff"
+derivation = "color=\"rgb(0, 0, 255)\": decimal components."
+
+[[check]]
+kind = "style"
+word = "C4"
+colour = "#ff8000"
+derivation = "color=\"rgb(100%,50%,0%)\": percentages of 255: 255, 127.5, 0."
+
+[[check]]
+kind = "style"
+word = "C5"
+colour = "#008000"
+derivation = "color=\"green\": the CSS name green is #008000, not #00ff00."
+
+[[check]]
+kind = "style"
+word = "C6"
+colour = "#000080"
+derivation = "color=\"navy\": CSS name."
+
+[[check]]
+kind = "style"
+word = "C7"
+colour = "#ffa500"
+derivation = "color=\"orange\": CSS 2.1 name."
+
+[[check]]
+kind = "style"
+word = "C8"
+colour = "#ff8800"
+derivation = "color=\"#FF8800\": upper-case digits."
+
+[[check]]
+kind = "style"
+word = "C9"
+colour = "#c0c0c0"
+derivation = "color=\"silver\": CSS name."
+
+[[check]]
+kind = "words"
+expect = "C1 C2 C3 C4 C5 C6 C7 C8 C9"
+derivation = "Nine blocks."

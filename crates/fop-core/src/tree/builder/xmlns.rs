@@ -6,8 +6,6 @@
 
 use std::collections::BTreeSet;
 
-use quick_xml::events::BytesStart;
-
 /// Extract the namespace prefix from a qualified element/attribute name (raw bytes).
 ///
 /// Returns:
@@ -33,19 +31,19 @@ pub(super) fn extract_element_prefix(qname: &[u8]) -> &str {
 ///
 /// The default namespace is tracked as `""`.  Unprefixed attributes are NOT
 /// in any namespace per the XML Namespaces spec, so they are not inserted.
-pub(super) fn scan_prefixes_used(start: &BytesStart<'_>, used: &mut BTreeSet<String>) {
-    // Element prefix
-    let name = start.name();
-    let elem_prefix = extract_element_prefix(name.as_ref());
-    used.insert(elem_prefix.to_string());
+pub(super) fn scan_prefixes_used(
+    element: &str,
+    attributes: &[(String, String)],
+    used: &mut BTreeSet<String>,
+) {
+    used.insert(extract_element_prefix(element.as_bytes()).to_string());
 
     // Attribute prefixes (skip xmlns declarations)
-    for attr in start.attributes().with_checks(false).flatten() {
-        let key = attr.key.as_ref();
-        if key == b"xmlns" || key.starts_with(b"xmlns:") {
+    for (name, _) in attributes {
+        if name == "xmlns" || name.starts_with("xmlns:") {
             continue;
         }
-        let attr_prefix = extract_element_prefix(key);
+        let attr_prefix = extract_element_prefix(name.as_bytes());
         // Only track prefixed attributes (unprefixed attrs are namespace-less)
         if !attr_prefix.is_empty() {
             used.insert(attr_prefix.to_string());
@@ -55,16 +53,13 @@ pub(super) fn scan_prefixes_used(start: &BytesStart<'_>, used: &mut BTreeSet<Str
 
 /// Return the set of prefix strings declared directly on this element via
 /// `xmlns="…"` (empty-string prefix) or `xmlns:foo="…"` attributes.
-pub(super) fn declared_on_element(start: &BytesStart<'_>) -> BTreeSet<String> {
+pub(super) fn declared_on_element(attributes: &[(String, String)]) -> BTreeSet<String> {
     let mut declared = BTreeSet::new();
-    for attr in start.attributes().with_checks(false).flatten() {
-        let key = attr.key.as_ref();
-        if key == b"xmlns" {
+    for (name, _) in attributes {
+        if name == "xmlns" {
             declared.insert(String::new());
-        } else if let Some(suffix) = key.strip_prefix(b"xmlns:") {
-            if let Ok(s) = std::str::from_utf8(suffix) {
-                declared.insert(s.to_string());
-            }
+        } else if let Some(prefix) = name.strip_prefix("xmlns:") {
+            declared.insert(prefix.to_string());
         }
     }
     declared
@@ -83,10 +78,12 @@ pub(super) fn render_xmlns_attrs(decls: &[(String, String)]) -> String {
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     let mut out = String::new();
     for (prefix, uri) in &sorted {
+        let mut escaped = String::with_capacity(uri.len());
+        super::capture::escape_into(&mut escaped, uri, true);
         if prefix.is_empty() {
-            out.push_str(&format!(r#" xmlns="{}""#, uri));
+            out.push_str(&format!(r#" xmlns="{}""#, escaped));
         } else {
-            out.push_str(&format!(r#" xmlns:{}="{}""#, prefix, uri));
+            out.push_str(&format!(r#" xmlns:{}="{}""#, prefix, escaped));
         }
     }
     out
@@ -207,14 +204,18 @@ mod tests {
         assert_eq!(result, open_tag);
     }
 
+    fn attributes(names: &[&str]) -> Vec<(String, String)> {
+        let value = "http://example.com/".to_string();
+        names
+            .iter()
+            .map(|name| ((*name).to_string(), value.clone()))
+            .collect()
+    }
+
     #[test]
     fn test_scan_prefixes_used_element_only() {
-        let start = BytesStart::from_content(
-            r#"rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#""#,
-            7,
-        );
         let mut used = BTreeSet::new();
-        scan_prefixes_used(&start, &mut used);
+        scan_prefixes_used("rdf:RDF", &attributes(&["xmlns:rdf"]), &mut used);
         assert!(used.contains("rdf"), "element prefix rdf must be detected");
         // xmlns:rdf is a declaration, not a use — should not appear
         assert_eq!(used.len(), 1);
@@ -222,27 +223,22 @@ mod tests {
 
     #[test]
     fn test_scan_prefixes_used_with_attr() {
-        let start = BytesStart::from_content(r#"rdf:Description rdf:about="" dc:title="foo""#, 15);
         let mut used = BTreeSet::new();
-        scan_prefixes_used(&start, &mut used);
+        let names = attributes(&["rdf:about", "dc:title"]);
+        scan_prefixes_used("rdf:Description", &names, &mut used);
         assert!(used.contains("rdf"), "element prefix");
         assert!(used.contains("dc"), "dc from attribute");
     }
 
     #[test]
     fn test_declared_on_element_empty() {
-        let start = BytesStart::from_content(r#"rdf:RDF rdf:about="""#, 7);
-        let declared = declared_on_element(&start);
+        let declared = declared_on_element(&attributes(&["rdf:about"]));
         assert!(declared.is_empty());
     }
 
     #[test]
     fn test_declared_on_element_with_xmlns() {
-        let start = BytesStart::from_content(
-            r#"x:xmpmeta xmlns:x="adobe:ns:meta/" xmlns:rdf="http://example.com/""#,
-            9,
-        );
-        let declared = declared_on_element(&start);
+        let declared = declared_on_element(&attributes(&["xmlns:x", "xmlns:rdf"]));
         assert!(declared.contains("x"), "x prefix must be declared");
         assert!(declared.contains("rdf"), "rdf prefix must be declared");
         assert_eq!(declared.len(), 2);

@@ -1,19 +1,13 @@
-//! Links the Python library, which the tests of this crate need.
-
 fn main() {
-    println!("cargo:rerun-if-env-changed=PYO3_BUILD_EXTENSION_MODULE");
-    println!("cargo:rerun-if-env-changed=PYO3_PYTHON");
-
-    // maturin sets this variable for the wheels. An extension module must not link
-    // Python: the interpreter that loads it provides the symbols. With a link it
-    // would need the very Python it was built with, and manylinux has no library
-    // to link to.
-    if std::env::var_os("PYO3_BUILD_EXTENSION_MODULE").is_some() {
-        return;
-    }
-
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let is_extension = std::env::var("CARGO_FEATURE_EXTENSION_MODULE").is_ok();
+    // maturin 1.9.4 and later set this. A wheel must not be linked to libpython: the
+    // interpreter that loads it has the symbols. Tests need it even with the feature
+    // `extension-module`, which `--all-features` turns on.
+    println!("cargo:rerun-if-env-changed=PYO3_BUILD_EXTENSION_MODULE");
+    println!("cargo:rerun-if-env-changed=PYO3_PYTHON");
+    println!("cargo:rerun-if-changed=build.rs");
+    let is_wheel = std::env::var_os("PYO3_BUILD_EXTENSION_MODULE").is_some();
 
     match target_os.as_str() {
         "macos" => {
@@ -23,10 +17,11 @@ fn main() {
                 println!("cargo:rustc-cdylib-link-arg=-undefined");
                 println!("cargo:rustc-cdylib-link-arg=dynamic_lookup");
             }
-            link_python();
+            if !is_wheel {
+                link_python();
+            }
         }
-        // Workspace test runs with `--all-features` need the pyo3 symbols.
-        "linux" => link_python(),
+        "linux" if !is_wheel => link_python(),
         _ => {}
     }
 }

@@ -1,0 +1,52 @@
+summary = "Inline formatting inside one line. User-reported defect: colour and bold."
+
+[[check]]
+kind = "same-line"
+expect = "Normal bold then slanted and red end."
+derivation = "260pt are enough for the whole sentence."
+
+[[check]]
+kind = "anchor"
+word = "bold"
+left = 55
+derivation = "20 + 35.00 for \"Normal \"."
+
+[[check]]
+kind = "anchor"
+word = "slanted"
+left = 101.13
+derivation = "\"bold\" in Helvetica-Bold is 21.11 wide, \" then \" 25.02."
+
+[[check]]
+kind = "anchor"
+word = "red"
+left = 155.61
+derivation = "Oblique has the upright widths: 32.24, then 22.24 for \" and \"."
+
+[[check]]
+kind = "style"
+word = "bold"
+font = "Helvetica-Bold"
+size = 10
+colour = "#000000"
+derivation = "Set on the inline."
+
+[[check]]
+kind = "style"
+word = "slanted"
+font = "Helvetica-Oblique"
+derivation = "Set on the inline."
+
+[[check]]
+kind = "style"
+word = "red"
+font = "Helvetica"
+colour = "#ff0000"
+derivation = "Set on the inline."
+
+[[check]]
+kind = "style"
+word = "end."
+font = "Helvetica"
+colour = "#000000"
+derivation = "After the last inline the block style applies again."

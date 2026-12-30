@@ -1,6 +1,6 @@
 //! Example demonstrating the basic types in fop-types
 
-use fop_types::{Color, Length, Point, Rect, Size};
+use fop_types::{Color, Length, Point, StandardFont};
 
 fn main() {
     // Length examples
@@ -31,21 +31,18 @@ fn main() {
         println!("Parsed #FF00FF: {}", color);
     }
 
-    // Geometry examples
-    println!("\n=== Geometry Types ===");
+    // Geometry
+    println!("\n=== Points ===");
     let origin = Point::new(Length::from_pt(10.0), Length::from_pt(20.0));
-    println!("Origin: {:?}", origin);
+    println!("Origin: {}", origin);
+    println!("Moved by an inch: {}", origin.translate(inch, inch));
 
-    let size = Size::new(Length::from_pt(100.0), Length::from_pt(200.0));
-    println!("Size: {:?}", size);
-
-    let rect = Rect::from_point_size(origin, size);
-    println!("Rect: {:?}", rect);
-
-    let test_point = Point::new(Length::from_pt(50.0), Length::from_pt(100.0));
-    println!(
-        "Point {:?} in rect: {}",
-        test_point,
-        rect.contains(test_point)
-    );
+    // Standard fonts
+    println!("\n=== Standard Fonts ===");
+    let helvetica = StandardFont::Helvetica;
+    let units: u32 = "Hello"
+        .chars()
+        .map(|c| u32::from(helvetica.glyph(c).width()))
+        .sum();
+    println!("\"Hello\" in {}: {} / 1000 em", helvetica.name(), units);
 }

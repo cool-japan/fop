@@ -1,9 +1,94 @@
-//! XSL-FO 1.1 Conformance: Writing modes, RTL/LTR/vertical, advanced list scenarios
+//! Writing modes, text from right to left, pictures, lists, tables and footnotes
 //!
-//! Part of the XSL-FO 1.1 conformance test suite.
+//! The tests `conformance_*` only look whether a document of this kind can be converted. The
+//! first tests check positions; those of the other objects are checked in `tests/corpus`.
 //! Reference: https://www.w3.org/TR/xsl11/
 
 use super::process_fo_document;
+use crate::support::pipeline::{run, text_runs};
+
+/// The texts of a flow on a page of 300pt by 200pt with margins of 20pt
+fn runs_of(flow: &str) -> Vec<crate::support::content::TextRun> {
+    let fo = format!(
+        r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font="10pt/12pt Helvetica">
+             <fo:layout-master-set>
+               <fo:simple-page-master master-name="p" page-width="300pt" page-height="200pt"
+                                      margin="20pt">
+                 <fo:region-body/>
+               </fo:simple-page-master>
+             </fo:layout-master-set>
+             <fo:page-sequence master-reference="p">
+               <fo:flow flow-name="xsl-region-body">{flow}</fo:flow>
+             </fo:page-sequence>
+           </fo:root>"#
+    );
+    text_runs(&process_fo_document(&fo).expect("test: converted"))
+}
+
+/// The left and the right end of a text
+fn ends(runs: &[crate::support::content::TextRun], text: &str) -> (f64, f64) {
+    let run = run(runs, text);
+    let last = run.glyphs.last().expect("test: a glyph");
+    (run.x, last.end.0)
+}
+
+fn assert_near(found: f64, expected: f64) {
+    assert!(
+        (found - expected).abs() < 0.02,
+        "{found}, expected {expected}"
+    );
+}
+
+/// With `rl-tb` the start edge is on the right (7.29.7), so `start-indent` counts from there
+/// and `text-align="start"` aligns lines with it. The body goes from 20pt to 280pt.
+#[test]
+fn the_start_edge_is_that_of_the_writing_mode() {
+    let block = |mode: &str, text: &str| {
+        format!(
+            r#"<fo:block-container writing-mode="{mode}"><fo:block start-indent="30pt">{text}</fo:block><fo:block text-align="end">{text}{text}</fo:block></fo:block-container>"#
+        )
+    };
+    let runs = runs_of(&[block("lr-tb", "ab"), block("rl-tb", "cd")].concat());
+    let found = |text: &str| {
+        let runs: Vec<_> = runs
+            .iter()
+            .filter(|run| run.text == text)
+            .cloned()
+            .collect();
+        ends(&runs, text)
+    };
+    assert_near(found("ab").0, 50.0);
+    assert_near(found("abab").1, 280.0);
+    assert_near(found("cd").1, 250.0);
+    assert_near(found("cdcd").0, 20.0);
+}
+
+/// `fo:bidi-override` sets Latin letters from right to left (6.6.2 and 7.29.6). The widths are
+/// those of the AFM file of Helvetica: 556 for `a` and `b`, 500 for `c`, 278 for the space.
+#[test]
+fn an_override_turns_the_order_of_the_letters() {
+    let text = r#"<fo:block>a <fo:bidi-override direction="rtl" unicode-bidi="bidi-override">abc</fo:bidi-override></fo:block>"#;
+    let runs = runs_of(text);
+    let glyphs = runs.iter().flat_map(|run| &run.glyphs);
+    let mut glyphs: Vec<_> = glyphs
+        .map(|glyph| (glyph.start.0, glyph.text.trim()))
+        .collect();
+    glyphs.retain(|(_, text)| !text.is_empty());
+    glyphs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let texts: Vec<&str> = glyphs.iter().map(|(_, text)| *text).collect();
+    assert_eq!(texts, ["a", "c", "b", "a"]);
+    for ((x, _), expected) in glyphs.iter().zip([20.0, 28.34, 33.34, 38.90]) {
+        assert_near(*x, expected);
+    }
+}
+
+/// Lines stay horizontal in a vertical writing mode, which is reported (docs/LIMITATIONS.md).
+#[test]
+fn lines_of_a_vertical_container_are_horizontal() {
+    let content = r#"<fo:block-container writing-mode="tb-rl" width="100pt" height="100pt"><fo:block>ab</fo:block></fo:block-container>"#;
+    let runs = runs_of(content);
+    assert_eq!(run(&runs, "ab").direction, (1.0, 0.0));
+}
 
 // ---------------------------------------------------------------------------
 // Section 7.27: Writing mode and direction (RTL/LTR/vertical)

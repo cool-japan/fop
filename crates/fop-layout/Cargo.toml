@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
-description = "Layout engine for Apache FOP Rust implementation"
+description = "Layout engine of the fop XSL-FO processor: turns formatting objects into positioned areas"
 documentation = "https://docs.rs/fop-layout"
 license.workspace = true
 repository.workspace = true
@@ -12,15 +12,69 @@ homepage.workspace = true
 categories = ["text-processing", "rendering"]
 keywords = ["xsl-fo", "layout", "typesetting", "page-layout"]
 readme = "README.md"
+exclude = ["/TODO.md"]
+
+[lints]
+workspace = true
+
+# Off by default: the front ends choose what a program contains
+[features]
+system-fonts = ["fop-fonts/system-fonts"]
+segment-icu = ["fop-fonts/segment-icu"]
+woff = ["fop-fonts/woff"]
+fs = ["fop-resources/fs"]
+tiff = ["fop-resources/tiff"]
+gif = ["fop-resources/gif"]
+# Patterns for the languages whose patterns have a licence that deny.toml allows. NOTICE has
+# the licences and the languages that are left out.
+hyphenation = [
+    "dep:hypher",
+    "hypher/albanian",
+    "hypher/assamese",
+    "hypher/belarusian",
+    "hypher/bengali",
+    "hypher/bulgarian",
+    "hypher/croatian",
+    "hypher/czech",
+    "hypher/danish",
+    "hypher/english",
+    "hypher/estonian",
+    "hypher/finnish",
+    "hypher/french",
+    "hypher/galician",
+    "hypher/german",
+    "hypher/gujarati",
+    "hypher/hindi",
+    "hypher/italian",
+    "hypher/kannada",
+    "hypher/latin",
+    "hypher/lithuanian",
+    "hypher/malayalam",
+    "hypher/marathi",
+    "hypher/mongolian",
+    "hypher/norwegian",
+    "hypher/oriya",
+    "hypher/panjabi",
+    "hypher/polish",
+    "hypher/portuguese",
+    "hypher/sanskrit",
+    "hypher/slovenian",
+    "hypher/spanish",
+    "hypher/tamil",
+    "hypher/telugu",
+    "hypher/turkmen",
+]
 
 [dependencies]
 fop-types = { workspace = true }
+fop-context = { workspace = true }
+fop-resources = { workspace = true }
+fop-fonts = { workspace = true }
 fop-core = { workspace = true }
-thiserror = { workspace = true }
-log = { workspace = true }
-png = { workspace = true }
-jpeg-decoder = { workspace = true }
+hypher = { workspace = true, optional = true }
+quick-xml = { workspace = true }
+unicode-normalization = { workspace = true }
+unicode-segmentation = { workspace = true }
 
 [dev-dependencies]
-env_logger = { workspace = true }
-
+oxiarc-png = { workspace = true }

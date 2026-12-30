@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Floats at the sides of paragraphs, at page breaks and with clear. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Courier" font-size="10pt" line-height="12pt">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="280pt" page-height="184pt" margin="50pt">
+      <fo:region-body/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:flow flow-name="xsl-region-body" widows="1" orphans="1">
+      <fo:block><fo:float float="start"><fo:block-container inline-progression-dimension="60pt"><fo:block>one</fo:block><fo:block>two</fo:block><fo:block>three</fo:block></fo:block-container></fo:float>a01 a02 a03 a04 a05 a06 a07 a08 a09 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 a21 a22 a23 a24 a25 a26 a27 a28 a29</fo:block>
+      <fo:block><fo:float float="end"><fo:block-container inline-progression-dimension="60pt"><fo:block>four</fo:block><fo:block>five</fo:block></fo:block-container></fo:float>b01 b02 b03 b04 b05 b06 b07 b08 b09 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19 b20</fo:block>
+      <fo:block>c01 c02 c03 c04 c05 c06 c07 c08 c09 c10 c11 c12 c13 c14 c15 c16 c17 c18 c19 c20 c21</fo:block>
+      <fo:block><fo:float float="start"><fo:block-container inline-progression-dimension="60pt"><fo:block>six</fo:block><fo:block>seven</fo:block><fo:block>eight</fo:block></fo:block-container></fo:float>d01 d02 d03 d04 d05 d06 d07 d08 d09 d10 d11 d12 d13 d14 d15 d16 d17 d18 d19 d20</fo:block>
+      <fo:block><fo:float float="outside"><fo:block-container inline-progression-dimension="60pt"><fo:block>nine</fo:block><fo:block>ten</fo:block></fo:block-container></fo:float>e01 e02 e03 e04 e05</fo:block>
+      <fo:block clear="both">f01</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

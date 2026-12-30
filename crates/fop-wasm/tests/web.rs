@@ -6,8 +6,15 @@ use wasm_bindgen_test::*;
 
 wasm_bindgen_test_configure!(run_in_browser);
 
+mod support;
+
 // Import the WASM module functions and types
-use fop_wasm::{convert_fo_to_pdf, convert_fo_to_svg, supported_formats, FopConverter};
+use fop_wasm::{
+    convert_fo_to_pdf, convert_fo_to_svg, supported_formats, FopConverter, FopProcessor,
+};
+use js_sys::JSON;
+use support::{bmp, contains, document, font, picture};
+use wasm_bindgen::{JsCast, JsValue};
 
 /// Simple valid XSL-FO document for testing
 const SIMPLE_FO: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -113,7 +120,7 @@ const EMPTY_FO: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 #[wasm_bindgen_test]
 fn test_pdf_conversion_simple() {
     let converter = FopConverter::new();
-    let result = converter.convert_to_pdf(SIMPLE_FO);
+    let result = converter.convert_to_pdf(&SIMPLE_FO.into());
 
     assert!(result.is_ok(), "Simple PDF conversion should succeed");
     let pdf_bytes = result.expect("test: should succeed");
@@ -128,7 +135,7 @@ fn test_pdf_conversion_simple() {
 #[wasm_bindgen_test]
 fn test_pdf_conversion_complex() {
     let converter = FopConverter::new();
-    let result = converter.convert_to_pdf(COMPLEX_FO);
+    let result = converter.convert_to_pdf(&COMPLEX_FO.into());
 
     assert!(result.is_ok(), "Complex PDF conversion should succeed");
     let pdf_bytes = result.expect("test: should succeed");
@@ -143,7 +150,7 @@ fn test_pdf_conversion_complex() {
 #[wasm_bindgen_test]
 fn test_pdf_conversion_multi_page() {
     let converter = FopConverter::new();
-    let result = converter.convert_to_pdf(MULTI_PAGE_FO);
+    let result = converter.convert_to_pdf(&MULTI_PAGE_FO.into());
 
     assert!(result.is_ok(), "Multi-page PDF conversion should succeed");
     let pdf_bytes = result.expect("test: should succeed");
@@ -155,7 +162,7 @@ fn test_pdf_conversion_multi_page() {
 #[wasm_bindgen_test]
 fn test_pdf_conversion_empty_flow() {
     let converter = FopConverter::new();
-    let result = converter.convert_to_pdf(EMPTY_FO);
+    let result = converter.convert_to_pdf(&EMPTY_FO.into());
 
     assert!(result.is_ok(), "Empty flow PDF conversion should succeed");
     let pdf_bytes = result.expect("test: should succeed");
@@ -168,7 +175,7 @@ fn test_pdf_conversion_empty_flow() {
 
 #[wasm_bindgen_test]
 fn test_pdf_one_shot_function() {
-    let result = convert_fo_to_pdf(SIMPLE_FO);
+    let result = convert_fo_to_pdf(&SIMPLE_FO.into());
 
     assert!(result.is_ok(), "One-shot PDF conversion should succeed");
     let pdf_bytes = result.expect("test: should succeed");
@@ -187,7 +194,7 @@ fn test_pdf_one_shot_function() {
 #[wasm_bindgen_test]
 fn test_svg_conversion_simple() {
     let converter = FopConverter::new();
-    let result = converter.convert_to_svg(SIMPLE_FO);
+    let result = converter.convert_to_svg(&SIMPLE_FO.into());
 
     assert!(result.is_ok(), "Simple SVG conversion should succeed");
     let svg = result.expect("test: should succeed");
@@ -200,7 +207,7 @@ fn test_svg_conversion_simple() {
 #[wasm_bindgen_test]
 fn test_svg_conversion_complex() {
     let converter = FopConverter::new();
-    let result = converter.convert_to_svg(COMPLEX_FO);
+    let result = converter.convert_to_svg(&COMPLEX_FO.into());
 
     assert!(result.is_ok(), "Complex SVG conversion should succeed");
     let svg = result.expect("test: should succeed");
@@ -217,7 +224,7 @@ fn test_svg_conversion_complex() {
 #[wasm_bindgen_test]
 fn test_svg_conversion_multi_page() {
     let converter = FopConverter::new();
-    let result = converter.convert_to_svg(MULTI_PAGE_FO);
+    let result = converter.convert_to_svg(&MULTI_PAGE_FO.into());
 
     assert!(result.is_ok(), "Multi-page SVG conversion should succeed");
     let svg = result.expect("test: should succeed");
@@ -228,7 +235,7 @@ fn test_svg_conversion_multi_page() {
 
 #[wasm_bindgen_test]
 fn test_svg_one_shot_function() {
-    let result = convert_fo_to_svg(SIMPLE_FO);
+    let result = convert_fo_to_svg(&SIMPLE_FO.into());
 
     assert!(result.is_ok(), "One-shot SVG conversion should succeed");
     let svg = result.expect("test: should succeed");
@@ -244,7 +251,7 @@ fn test_svg_one_shot_function() {
 #[wasm_bindgen_test]
 fn test_text_conversion_simple() {
     let converter = FopConverter::new();
-    let result = converter.convert_to_text(SIMPLE_FO);
+    let result = converter.convert_to_text(&SIMPLE_FO.into());
 
     assert!(result.is_ok(), "Simple text conversion should succeed");
     let text = result.expect("test: should succeed");
@@ -259,7 +266,7 @@ fn test_text_conversion_simple() {
 #[wasm_bindgen_test]
 fn test_text_conversion_complex() {
     let converter = FopConverter::new();
-    let result = converter.convert_to_text(COMPLEX_FO);
+    let result = converter.convert_to_text(&COMPLEX_FO.into());
 
     assert!(result.is_ok(), "Complex text conversion should succeed");
     let text = result.expect("test: should succeed");
@@ -275,7 +282,7 @@ fn test_text_conversion_complex() {
 #[wasm_bindgen_test]
 fn test_text_conversion_preserves_content() {
     let converter = FopConverter::new();
-    let result = converter.convert_to_text(MULTI_PAGE_FO);
+    let result = converter.convert_to_text(&MULTI_PAGE_FO.into());
 
     assert!(result.is_ok(), "Multi-page text conversion should succeed");
     let text = result.expect("test: should succeed");
@@ -301,7 +308,7 @@ fn test_text_conversion_preserves_content() {
 #[wasm_bindgen_test]
 fn test_validate_valid_document() {
     let converter = FopConverter::new();
-    let result = converter.validate(SIMPLE_FO);
+    let result = converter.validate(&SIMPLE_FO.into());
 
     assert!(result.is_ok(), "Validation should return Ok");
     let json = result.expect("test: should succeed");
@@ -316,7 +323,7 @@ fn test_validate_valid_document() {
 #[wasm_bindgen_test]
 fn test_validate_complex_document() {
     let converter = FopConverter::new();
-    let result = converter.validate(COMPLEX_FO);
+    let result = converter.validate(&COMPLEX_FO.into());
 
     assert!(result.is_ok(), "Validation should return Ok");
     let json = result.expect("test: should succeed");
@@ -330,7 +337,7 @@ fn test_validate_complex_document() {
 #[wasm_bindgen_test]
 fn test_validate_invalid_xml() {
     let converter = FopConverter::new();
-    let result = converter.validate(INVALID_XML);
+    let result = converter.validate(&INVALID_XML.into());
 
     assert!(
         result.is_ok(),
@@ -348,7 +355,7 @@ fn test_validate_invalid_xml() {
 #[wasm_bindgen_test]
 fn test_validate_invalid_fo() {
     let converter = FopConverter::new();
-    let result = converter.validate(INVALID_FO);
+    let result = converter.validate(&INVALID_FO.into());
 
     assert!(
         result.is_ok(),
@@ -367,7 +374,7 @@ fn test_validate_invalid_fo() {
 #[wasm_bindgen_test]
 fn test_error_invalid_xml_pdf() {
     let converter = FopConverter::new();
-    let result = converter.convert_to_pdf(INVALID_XML);
+    let result = converter.convert_to_pdf(&INVALID_XML.into());
 
     assert!(result.is_err(), "Invalid XML should fail PDF conversion");
 }
@@ -375,7 +382,7 @@ fn test_error_invalid_xml_pdf() {
 #[wasm_bindgen_test]
 fn test_error_invalid_xml_svg() {
     let converter = FopConverter::new();
-    let result = converter.convert_to_svg(INVALID_XML);
+    let result = converter.convert_to_svg(&INVALID_XML.into());
 
     assert!(result.is_err(), "Invalid XML should fail SVG conversion");
 }
@@ -383,7 +390,7 @@ fn test_error_invalid_xml_svg() {
 #[wasm_bindgen_test]
 fn test_error_invalid_xml_text() {
     let converter = FopConverter::new();
-    let result = converter.convert_to_text(INVALID_XML);
+    let result = converter.convert_to_text(&INVALID_XML.into());
 
     assert!(result.is_err(), "Invalid XML should fail text conversion");
 }
@@ -391,7 +398,7 @@ fn test_error_invalid_xml_text() {
 #[wasm_bindgen_test]
 fn test_error_malformed_fo() {
     let converter = FopConverter::new();
-    let result = converter.convert_to_pdf(MALFORMED_FO);
+    let result = converter.convert_to_pdf(&MALFORMED_FO.into());
 
     // Depending on validation strictness, this might fail at parse or layout stage
     assert!(
@@ -403,7 +410,7 @@ fn test_error_malformed_fo() {
 #[wasm_bindgen_test]
 fn test_error_empty_string() {
     let converter = FopConverter::new();
-    let result = converter.convert_to_pdf("");
+    let result = converter.convert_to_pdf(&"".into());
 
     assert!(result.is_err(), "Empty string should fail conversion");
 }
@@ -411,7 +418,7 @@ fn test_error_empty_string() {
 #[wasm_bindgen_test]
 fn test_error_whitespace_only() {
     let converter = FopConverter::new();
-    let result = converter.convert_to_pdf("   \n\t  ");
+    let result = converter.convert_to_pdf(&"   \n\t  ".into());
 
     assert!(
         result.is_err(),
@@ -421,7 +428,7 @@ fn test_error_whitespace_only() {
 
 #[wasm_bindgen_test]
 fn test_error_one_shot_pdf_invalid() {
-    let result = convert_fo_to_pdf(INVALID_XML);
+    let result = convert_fo_to_pdf(&INVALID_XML.into());
     assert!(
         result.is_err(),
         "One-shot PDF with invalid input should fail"
@@ -430,7 +437,7 @@ fn test_error_one_shot_pdf_invalid() {
 
 #[wasm_bindgen_test]
 fn test_error_one_shot_svg_invalid() {
-    let result = convert_fo_to_svg(INVALID_XML);
+    let result = convert_fo_to_svg(&INVALID_XML.into());
     assert!(
         result.is_err(),
         "One-shot SVG with invalid input should fail"
@@ -520,8 +527,8 @@ fn test_converter_instance_independence() {
     let converter1 = FopConverter::new();
     let converter2 = FopConverter::new();
 
-    let result1 = converter1.convert_to_pdf(SIMPLE_FO);
-    let result2 = converter2.convert_to_pdf(SIMPLE_FO);
+    let result1 = converter1.convert_to_pdf(&SIMPLE_FO.into());
+    let result2 = converter2.convert_to_pdf(&SIMPLE_FO.into());
 
     assert!(
         result1.is_ok() && result2.is_ok(),
@@ -533,9 +540,9 @@ fn test_converter_instance_independence() {
 fn test_converter_reuse() {
     let converter = FopConverter::new();
 
-    let result1 = converter.convert_to_pdf(SIMPLE_FO);
-    let result2 = converter.convert_to_pdf(COMPLEX_FO);
-    let result3 = converter.convert_to_svg(SIMPLE_FO);
+    let result1 = converter.convert_to_pdf(&SIMPLE_FO.into());
+    let result2 = converter.convert_to_pdf(&COMPLEX_FO.into());
+    let result3 = converter.convert_to_svg(&SIMPLE_FO.into());
 
     assert!(result1.is_ok(), "First conversion should succeed");
     assert!(result2.is_ok(), "Second conversion should succeed");
@@ -547,7 +554,7 @@ fn test_verbose_flag() {
     let mut converter = FopConverter::new();
 
     converter.set_verbose(true);
-    let result = converter.convert_to_pdf(SIMPLE_FO);
+    let result = converter.convert_to_pdf(&SIMPLE_FO.into());
 
     assert!(
         result.is_ok(),
@@ -560,8 +567,8 @@ fn test_default_constructor() {
     let converter1 = FopConverter::new();
     let converter2 = FopConverter::default();
 
-    let result1 = converter1.convert_to_pdf(SIMPLE_FO);
-    let result2 = converter2.convert_to_pdf(SIMPLE_FO);
+    let result1 = converter1.convert_to_pdf(&SIMPLE_FO.into());
+    let result2 = converter2.convert_to_pdf(&SIMPLE_FO.into());
 
     assert!(
         result1.is_ok() && result2.is_ok(),
@@ -574,9 +581,9 @@ fn test_concurrent_conversions() {
     let converter = FopConverter::new();
 
     // Simulate concurrent conversions (in WASM context)
-    let pdf_result = converter.convert_to_pdf(SIMPLE_FO);
-    let svg_result = converter.convert_to_svg(SIMPLE_FO);
-    let text_result = converter.convert_to_text(SIMPLE_FO);
+    let pdf_result = converter.convert_to_pdf(&SIMPLE_FO.into());
+    let svg_result = converter.convert_to_svg(&SIMPLE_FO.into());
+    let text_result = converter.convert_to_text(&SIMPLE_FO.into());
 
     assert!(pdf_result.is_ok(), "PDF conversion should succeed");
     assert!(svg_result.is_ok(), "SVG conversion should succeed");
@@ -588,13 +595,13 @@ fn test_output_format_differences() {
     let converter = FopConverter::new();
 
     let pdf_bytes = converter
-        .convert_to_pdf(SIMPLE_FO)
+        .convert_to_pdf(&SIMPLE_FO.into())
         .expect("test: should succeed");
     let svg_string = converter
-        .convert_to_svg(SIMPLE_FO)
+        .convert_to_svg(&SIMPLE_FO.into())
         .expect("test: should succeed");
     let text_string = converter
-        .convert_to_text(SIMPLE_FO)
+        .convert_to_text(&SIMPLE_FO.into())
         .expect("test: should succeed");
 
     // Verify different outputs
@@ -639,7 +646,7 @@ fn test_large_document() {
 </fo:root>"#,
     );
 
-    let result = converter.convert_to_pdf(&large_fo);
+    let result = converter.convert_to_pdf(&large_fo.as_str().into());
     assert!(result.is_ok(), "Large document conversion should succeed");
 }
 
@@ -662,7 +669,7 @@ fn test_unicode_content() {
 </fo:root>"#;
 
     let converter = FopConverter::new();
-    let result = converter.convert_to_pdf(unicode_fo);
+    let result = converter.convert_to_pdf(&unicode_fo.into());
 
     assert!(
         result.is_ok(),
@@ -689,7 +696,7 @@ fn test_special_characters_in_content() {
 </fo:root>"#;
 
     let converter = FopConverter::new();
-    let result = converter.convert_to_text(special_fo);
+    let result = converter.convert_to_text(&special_fo.into());
 
     assert!(result.is_ok(), "Special XML characters should be handled");
     let text = result.expect("test: should succeed");
@@ -697,4 +704,230 @@ fn test_special_characters_in_content() {
         text.contains("Special") || text.contains("Characters"),
         "Text should contain escaped content"
     );
+}
+
+// ============================================================================
+// Fonts, resources, limits and events
+// ============================================================================
+
+/// The value of a JavaScript expression
+fn js(expression: &str) -> JsValue {
+    js_sys::eval(&format!("({expression})")).expect("test: eval")
+}
+
+/// A function that keeps its arguments in a global list, and then does `then`
+fn recorder(list: &str, then: &str) -> JsValue {
+    js(&format!(
+        "(globalThis.{list} = [], (event) => {{ {list}.push(event); {then} }})"
+    ))
+}
+
+/// The content of a file, as JavaScript gives it
+fn file(bytes: &[u8]) -> JsValue {
+    js_sys::Uint8Array::from(bytes).into()
+}
+
+/// What takes the place of an argument that is left out
+const NOTHING: JsValue = JsValue::UNDEFINED;
+
+fn property(object: &JsValue, name: &str) -> JsValue {
+    js_sys::Reflect::get(object, &name.into()).expect("test: property")
+}
+
+/// The message of something that is an `Error`
+fn message(error: &JsValue) -> String {
+    let error = error.dyn_ref::<js_sys::Error>().expect("test: Error");
+    error.message().into()
+}
+
+fn recorded(list: &str) -> String {
+    JSON::stringify(&js(list)).expect("test: JSON").into()
+}
+
+#[wasm_bindgen_test]
+fn processor_uses_font_and_resource() {
+    let mut processor = FopProcessor::new();
+    assert_eq!(
+        processor.add_font(&file(&font())).expect("test: font"),
+        ["Boxes"]
+    );
+    processor
+        .add_resource(&"logo.bmp".into(), &file(&bmp(2, 2)))
+        .expect("test: resource");
+    processor
+        .on_event(&recorder("fontEvents", ""))
+        .expect("test: function");
+    let text = document(r#"<fo:block font-family="Boxes">Hello</fo:block>"#);
+    let pdf = processor
+        .convert(&text.into(), &NOTHING)
+        .expect("test: convert");
+    assert!(contains(&pdf, "+Boxes") && contains(&pdf, "/FontFile"));
+    assert_eq!(recorded("fontEvents"), "[]");
+
+    let pdf = processor
+        .convert(&picture("logo.bmp").into(), &"pdf".into())
+        .expect("test: convert");
+    assert!(contains(&pdf, "/Subtype /Image"));
+    assert_eq!(recorded("fontEvents"), "[]");
+    processor
+        .convert(&picture("none.bmp").into(), &"pdf".into())
+        .expect("test: convert");
+    assert_eq!(js("fontEvents.length"), 1);
+    assert_eq!(js("fontEvents[0].id"), "resources.not-found");
+    assert_eq!(js("fontEvents[0].line"), 7);
+}
+
+#[wasm_bindgen_test]
+fn processor_reports_wrong_input_as_errors() {
+    let mut processor = FopProcessor::new();
+    let error = processor
+        .add_font(&file(b"no font"))
+        .expect_err("test: font");
+    assert_eq!(property(&error, "name"), "FopError");
+    let error = processor.set_limits(&js("{ maxPage: 1 }"));
+    let error = error.expect_err("test: limits");
+    assert_eq!(message(&error), "there is no limit maxPage");
+    assert_eq!(property(&error, "kind"), "options");
+    assert!(property(&error, "line").is_null());
+    assert!(processor.set_base_uri(&"a/b".into()).is_err());
+    let wrong = document("<fo:block>").into();
+    let error = processor.convert(&wrong, &NOTHING).expect_err("test: XML");
+    assert_eq!(property(&error, "kind"), "document");
+    // The end tag of the flow is where that of the block is missing.
+    assert_eq!(property(&error, "line"), 8);
+    assert_eq!(property(&error, "column"), 1);
+}
+
+/// An exception that JavaScript throws into the module does no harm to it; this is one of
+/// a function without `catch`, for which no other input is known.
+#[wasm_bindgen_test]
+fn the_module_works_after_a_foreign_exception() {
+    use fop_wasm::guard::guarded;
+    #[wasm_bindgen::prelude::wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(js_name = throwsMine)]
+        fn throws_mine();
+    }
+    js("globalThis.throwsMine = () => { throw new RangeError('mine') }");
+    let failure = guarded(throws_mine).expect_err("test: thrown");
+    assert_eq!(failure.kind, "internal");
+    assert!(failure.message.contains("mine"), "{failure}");
+    let pdf = FopProcessor::new().convert(&SIMPLE_FO.into(), &NOTHING);
+    assert!(pdf.expect("test: convert").starts_with(b"%PDF-"));
+}
+
+/// 1000 of these would use up any stack if they left something of theirs on it.
+#[wasm_bindgen_test]
+fn the_module_works_after_a_panic() {
+    use fop_wasm::guard::guarded;
+    let big = |size: usize| {
+        let on_the_stack = std::hint::black_box([1_u8; 100_000]);
+        assert!(
+            size > 100_000,
+            "{size} is wrong {}",
+            on_the_stack[size % 100_000]
+        );
+    };
+    for _ in 0..1000 {
+        let failure = guarded(|| big(5)).expect_err("test: panic");
+        assert_eq!(failure.kind, "internal");
+        assert!(failure.message.contains("5 is wrong 1"), "{failure}");
+    }
+    let processor = FopProcessor::new();
+    let pdf = processor.convert(&SIMPLE_FO.into(), &NOTHING);
+    assert!(pdf.expect("test: convert").starts_with(b"%PDF-"));
+}
+
+#[wasm_bindgen_test]
+fn processor_stops_at_limits() {
+    let mut processor = FopProcessor::new();
+    processor
+        .set_limits(&js("{ strict: true, maxPages: 0, maxNodes: null }"))
+        .expect("test: limits");
+    let fo = SIMPLE_FO.into();
+    let error = processor.convert(&fo, &NOTHING).expect_err("test: pages");
+    let message = self::message(&error);
+    assert!(message.contains("pages (maximum 0)"), "{message}");
+    assert_eq!(property(&error, "kind"), "limit");
+    assert_eq!(property(&error, "code"), "pages");
+    processor.set_limits(&js("{}")).expect("test: limits");
+
+    // The clock is that of the browser.
+    let long = document(&"<fo:block>Some words that fill a line</fo:block>".repeat(20_000));
+    processor.set_timeout(&50.into()).expect("test: timeout");
+    let error = processor.convert(&long.into(), &NOTHING);
+    let error = error.expect_err("test: time");
+    let message = self::message(&error);
+    assert!(message.contains("time limit"), "{message}");
+    assert_eq!(property(&error, "kind"), "timeout");
+    processor.set_timeout(&NOTHING).expect("test: timeout");
+    processor.convert(&fo, &NOTHING).expect("test: convert");
+}
+
+#[wasm_bindgen_test]
+fn processor_callback_stops() {
+    let fo = document("<fo:block colour='red'>A</fo:block>").into();
+    let mut processor = FopProcessor::new();
+    for (then, stops) in [("", false), ("return 0", false), ("return false", true)] {
+        processor
+            .on_event(&recorder("stopEvents", then))
+            .expect("test: function");
+        let result = processor.convert(&fo, &"svg".into());
+        assert_eq!(result.is_err(), stops, "{then}");
+        assert_eq!(js("stopEvents.length"), 1);
+    }
+    processor
+        .on_event(&recorder("stopEvents", "throw new RangeError('mine')"))
+        .expect("test: function");
+    let thrown = processor.convert(&fo, &NOTHING).expect_err("test: throws");
+    let thrown: js_sys::Error = thrown.into();
+    assert_eq!(thrown.name(), "RangeError");
+    assert_eq!(thrown.message(), "mine");
+    processor.on_event(&NOTHING).expect("test: function");
+    processor.convert(&fo, &NOTHING).expect("test: convert");
+}
+
+#[wasm_bindgen_test]
+fn verbose_writes_to_the_console() {
+    js(
+        "globalThis.consoleLines = [], globalThis.consoleWarn = console.warn, \
+        console.warn = (line) => consoleLines.push(line)",
+    );
+    let mut converter = FopConverter::new();
+    let fo = document("<fo:block colour='red'>A</fo:block>");
+    converter
+        .convert_to_svg(&fo.as_str().into())
+        .expect("test: convert");
+    let quiet = js("consoleLines.length");
+    converter.set_verbose(true);
+    converter
+        .convert_to_svg(&fo.as_str().into())
+        .expect("test: convert");
+    js("console.warn = consoleWarn");
+    assert_eq!(quiet, 0);
+    assert_eq!(js("consoleLines.length"), 1);
+    assert!(recorded("consoleLines").contains("fo.unknown-property"));
+}
+
+/// The greatest depth that the limits allow is one that the stack of the module is
+/// enough for. Without optimisation, the functions need several times as much.
+#[cfg(not(debug_assertions))]
+#[wasm_bindgen_test]
+fn the_deepest_document_is_converted() {
+    // Root, page sequence and flow are open around the blocks.
+    let depth = 200 - 3;
+    for name in ["block", "block-container"] {
+        let start = format!("<fo:{name}>").repeat(depth - 1);
+        let end = format!("</fo:{name}>").repeat(depth - 1);
+        let fo = document(&format!("{start}<fo:block>deep</fo:block>{end}"));
+        let processor = FopProcessor::new();
+        for format in ["pdf", "svg", "text"] {
+            let output = processor.convert(&fo.as_str().into(), &format.into());
+            assert!(output.is_ok(), "{name}, {format}: {output:?}");
+        }
+        let deeper = fo.replace("deep", "<fo:inline>deep</fo:inline>");
+        let error = processor.convert(&deeper.into(), &NOTHING);
+        let message = message(&error.expect_err("test: depth"));
+        assert!(message.contains("200"), "{message}");
+    }
 }

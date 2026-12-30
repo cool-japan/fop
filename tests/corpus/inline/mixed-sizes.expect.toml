@@ -1,0 +1,95 @@
+summary = """
+Height and baseline of lines with type of several sizes (XSL-FO 1.1, 4.5 and 7.16.6)."""
+
+[[check]]
+kind = "anchor"
+word = "GIANT1"
+left = 50.84
+derivation = "\"Small1 \" in Times: 556 + 778 + 444 + 2 x 278 + 500 + 250 = 3.084em, after the edge at 20."
+
+[[check]]
+kind = "anchor"
+word = "Small1"
+baseline = 36.16
+derivation = """
+max-height (7.16.6): the half-leading of the block is (14 - 9) / 2 = 2.5, and the line
+is the rectangle around all content plus this on both sides (4.5). The large word
+reaches 20 x 0.683 = 13.66 above the baseline: 20 + 2.5 + 13.66."""
+
+[[check]]
+kind = "anchor"
+word = "GIANT1"
+baseline = 36.16
+derivation = "All words of a line stand on one baseline."
+
+[[check]]
+kind = "anchor"
+word = "next1"
+baseline = 52.33
+derivation = """
+The line before has the height 2.5 + 13.66 + 4.34 + 2.5 = 23.
+43 + 2.5 + 6.83."""
+
+[[check]]
+kind = "anchor"
+word = "Small2"
+baseline = 66.33
+derivation = """
+font-height: the line has the height of the block's font, 14, whatever is in it.
+57 + 9.33."""
+
+[[check]]
+kind = "anchor"
+word = "next2"
+baseline = 80.33
+derivation = "71 + 9.33: the line before is 14 high."
+
+[[check]]
+kind = "anchor"
+word = "Small3"
+baseline = 96.66
+derivation = """
+line-height: every object has its own half-leading. The inline inherits 14pt, so that
+its half-leading is (14 - 18) / 2 = -2 and it reaches 13.66 - 2 = 11.66 above the
+baseline. 85 + 11.66."""
+
+[[check]]
+kind = "anchor"
+word = "next3"
+baseline = 110.66
+derivation = """
+Below the baseline the block's own text reaches further: 2.17 + 2.5 = 4.67 against
+4.34 - 2 = 2.34. The line is 11.66 + 4.67 = 16.33 high. 101.33 + 9.33."""
+
+[[check]]
+kind = "anchor"
+word = "Small4"
+baseline = 131.99
+derivation = "The inline has (24 - 18) / 2 = 3 of its own: 13.66 + 3 = 16.66. 115.33 + 16.66."
+
+[[check]]
+kind = "anchor"
+word = "next4"
+baseline = 148.66
+derivation = "4.34 + 3 = 7.34 below: the line is 24 high. 139.33 + 9.33."
+
+[[check]]
+kind = "anchor"
+word = "Small5"
+baseline = 162.66
+derivation = """
+max-height again: smaller type changes nothing, nor does its line-height.
+153.33 + 9.33."""
+
+[[check]]
+kind = "anchor"
+word = "next5"
+baseline = 176.66
+derivation = "The line before is 14 high."
+
+[[check]]
+kind = "style"
+word = "GIANT2"
+font = "Times-Roman"
+size = 20
+derivation = "Set on the inline."

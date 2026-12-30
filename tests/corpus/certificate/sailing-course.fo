@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A certificate in landscape: two frames from fixed containers, centred lines, a seal, places for signatures, and a number that runs up at the left edge. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format" font-family="Times" font-size="14pt" line-height="20pt" xml:lang="en">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="landscape" page-width="297mm" page-height="210mm">
+      <fo:region-body margin="60pt"/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="landscape">
+    <fo:flow flow-name="xsl-region-body" text-align="center">
+      <fo:block-container absolute-position="fixed" top="24pt" right="24pt" bottom="24pt" left="24pt" border="4pt solid #1a2f5a"><fo:block/></fo:block-container>
+      <fo:block-container absolute-position="fixed" top="34pt" right="34pt" bottom="34pt" left="34pt" border="1pt solid #b8902f"><fo:block/></fo:block-container>
+      <fo:block-container absolute-position="fixed" left="44pt" top="200pt" width="10pt" height="200pt" reference-orientation="90">
+        <fo:block font-family="Helvetica" font-size="8pt" line-height="10pt" text-align="start">No. 2026-0042</fo:block>
+      </fo:block-container>
+      <fo:block font-family="Helvetica" font-size="12pt" line-height="16pt" letter-spacing="2pt">EXAMPLE SAILING SCHOOL</fo:block>
+      <fo:block font-size="44pt" line-height="56pt" font-weight="bold" color="#1a2f5a" space-before="24pt">Certificate</fo:block>
+      <fo:block font-style="italic" space-before="10pt">This is to certify that</fo:block>
+      <fo:block font-size="30pt" line-height="40pt" space-before="8pt" margin-left="180pt" margin-right="180pt" border-bottom="0.5pt solid black">Ada Example</fo:block>
+      <fo:block space-before="12pt" start-indent="100pt" end-indent="100pt">has taken part in the course “Coastal Navigation” from 6 to 17 July 2026 and has passed the examination with distinction.</fo:block>
+      <fo:block-container absolute-position="fixed" top="440pt" left="100pt" width="220pt" height="40pt" border-top="0.5pt solid black" padding-before="4pt" font-family="Helvetica" font-size="10pt" line-height="14pt">
+        <fo:block>Exampletown, 17 July 2026</fo:block>
+      </fo:block-container>
+      <fo:block-container absolute-position="fixed" top="440pt" right="100pt" width="220pt" height="40pt" border-top="0.5pt solid black" padding-before="4pt" font-family="Helvetica" font-size="10pt" line-height="14pt">
+        <fo:block>Head of the school</fo:block>
+      </fo:block-container>
+      <fo:block-container absolute-position="fixed" top="400pt" left="375.95pt" width="90pt" height="92pt" font-size="1pt" line-height="1pt">
+        <fo:block><fo:instream-foreign-object content-width="90pt" content-height="90pt"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 90"><rect x="35" y="58" width="20" height="30" fill="#aa2222"/><circle cx="45" cy="34" r="32" fill="#d4a93a" stroke="#8a6a14" stroke-width="2"/><text x="45" y="40" font-family="Helvetica" font-size="16" font-weight="bold" text-anchor="middle" fill="#1a2f5a">2026</text></svg></fo:instream-foreign-object></fo:block>
+      </fo:block-container>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

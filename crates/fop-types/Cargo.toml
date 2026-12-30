@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
-description = "Core types for Apache FOP Rust implementation"
+description = "Lengths, colours, geometry, font metrics and errors for the fop XSL-FO processor"
 documentation = "https://docs.rs/fop-types"
 license.workspace = true
 repository.workspace = true
@@ -12,8 +12,11 @@ homepage.workspace = true
 categories = ["text-processing", "data-structures"]
 keywords = ["xsl-fo", "types", "length", "color", "expression"]
 readme = "README.md"
+exclude = ["/TODO.md"]
+
+[lints]
+workspace = true
 
 [dependencies]
 thiserror = { workspace = true }
-
-[dev-dependencies]
+log = { workspace = true }

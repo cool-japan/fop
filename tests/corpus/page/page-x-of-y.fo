@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- The "Page x of y" footer. -->
+<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
+  <fo:layout-master-set>
+    <fo:simple-page-master master-name="page" page-width="300pt" page-height="200pt">
+      <fo:region-body margin-top="40pt" margin-bottom="30pt" margin-left="30pt" margin-right="30pt"/>
+      <fo:region-after extent="20pt"/>
+    </fo:simple-page-master>
+  </fo:layout-master-set>
+  <fo:page-sequence master-reference="page">
+    <fo:static-content flow-name="xsl-region-after">
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt" text-align="right">Page <fo:page-number/> of <fo:page-number-citation
+          ref-id="last"/></fo:block>
+    </fo:static-content>
+    <fo:flow flow-name="xsl-region-body">
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt">FIRST</fo:block>
+      <fo:block font-family="Helvetica" font-size="10pt" line-height="12pt" break-before="page" id="last">LAST</fo:block>
+    </fo:flow>
+  </fo:page-sequence>
+</fo:root>

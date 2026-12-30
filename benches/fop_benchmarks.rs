@@ -1,4 +1,4 @@
-//! Comprehensive performance benchmarks for Apache FOP Rust implementation
+//! Performance benchmarks of COOLJAPAN FOP
 //!
 //! Benchmarks cover:
 //! - Parsing (small, medium, large documents)
@@ -12,11 +12,12 @@
 //! - Rendering: <2ms per page
 //! - Total: <10ms per page for simple documents
 
+mod pages;
+
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion};
-use fop_core::{Color, FoTreeBuilder, Length, PropertyId, PropertyList, PropertyValue};
-use fop_layout::LayoutEngine;
+use fop_core::{FoTreeBuilder, Length};
 use fop_render::PdfRenderer;
-use std::borrow::Cow;
+use pages::laid_out;
 use std::hint::black_box;
 use std::io::Cursor;
 
@@ -252,12 +253,7 @@ fn bench_layout_blocks(c: &mut Criterion) {
         .expect("bench/example: should succeed");
 
     c.bench_function("layout/blocks_100", |b| {
-        b.iter(|| {
-            let engine = LayoutEngine::new();
-            engine
-                .layout(black_box(&arena))
-                .expect("bench/example: should succeed")
-        });
+        b.iter(|| laid_out(black_box(&arena)));
     });
 }
 
@@ -270,12 +266,7 @@ fn bench_layout_inline(c: &mut Criterion) {
         .expect("bench/example: should succeed");
 
     c.bench_function("layout/inline_with_breaking", |b| {
-        b.iter(|| {
-            let engine = LayoutEngine::new();
-            engine
-                .layout(black_box(&arena))
-                .expect("bench/example: should succeed")
-        });
+        b.iter(|| laid_out(black_box(&arena)));
     });
 }
 
@@ -294,12 +285,7 @@ fn bench_layout_tables(c: &mut Criterion) {
             BenchmarkId::from_parameter(format!("{}x{}", rows, cols)),
             &arena,
             |b, arena| {
-                b.iter(|| {
-                    let engine = LayoutEngine::new();
-                    engine
-                        .layout(black_box(arena))
-                        .expect("bench/example: should succeed")
-                });
+                b.iter(|| laid_out(black_box(arena)));
             },
         );
     }
@@ -322,12 +308,7 @@ fn bench_layout_lists(c: &mut Criterion) {
             BenchmarkId::from_parameter(format!("{}_items", num_items)),
             &arena,
             |b, arena| {
-                b.iter(|| {
-                    let engine = LayoutEngine::new();
-                    engine
-                        .layout(black_box(arena))
-                        .expect("bench/example: should succeed")
-                });
+                b.iter(|| laid_out(black_box(arena)));
             },
         );
     }
@@ -350,12 +331,7 @@ fn bench_layout_multipage(c: &mut Criterion) {
             BenchmarkId::from_parameter(format!("{}_pages", num_pages)),
             &arena,
             |b, arena| {
-                b.iter(|| {
-                    let engine = LayoutEngine::new();
-                    engine
-                        .layout(black_box(arena))
-                        .expect("bench/example: should succeed")
-                });
+                b.iter(|| laid_out(black_box(arena)));
             },
         );
     }
@@ -374,16 +350,11 @@ fn bench_render_text(c: &mut Criterion) {
     let arena = builder
         .parse(cursor)
         .expect("bench/example: should succeed");
-    let engine = LayoutEngine::new();
-    let area_tree = engine
-        .layout(&arena)
-        .expect("bench/example: should succeed");
-
     c.bench_function("render/text_100blocks", |b| {
         b.iter(|| {
             let renderer = PdfRenderer::new();
             renderer
-                .render(black_box(&area_tree))
+                .convert(black_box(&arena))
                 .expect("bench/example: should succeed")
         });
     });
@@ -396,16 +367,11 @@ fn bench_render_styled(c: &mut Criterion) {
     let arena = builder
         .parse(cursor)
         .expect("bench/example: should succeed");
-    let engine = LayoutEngine::new();
-    let area_tree = engine
-        .layout(&arena)
-        .expect("bench/example: should succeed");
-
     c.bench_function("render/styled_text_graphics", |b| {
         b.iter(|| {
             let renderer = PdfRenderer::new();
             renderer
-                .render(black_box(&area_tree))
+                .convert(black_box(&arena))
                 .expect("bench/example: should succeed")
         });
     });
@@ -429,20 +395,11 @@ fn bench_render_complete_pipeline(c: &mut Criterion) {
                         .parse(cursor)
                         .expect("bench/example: should succeed");
 
-                    // Layout
-                    let engine = LayoutEngine::new();
-                    let area_tree = engine
-                        .layout(&arena)
-                        .expect("bench/example: should succeed");
-
                     // Render
                     let renderer = PdfRenderer::new();
-                    let pdf_doc = renderer
-                        .render(&area_tree)
-                        .expect("bench/example: should succeed");
-
-                    // Serialize
-                    pdf_doc.to_bytes().expect("bench/example: should succeed")
+                    renderer
+                        .convert(&arena)
+                        .expect("bench/example: should succeed")
                 });
             },
         );
@@ -465,50 +422,31 @@ fn bench_property_parsing(c: &mut Criterion) {
     });
 }
 
-fn bench_property_access(c: &mut Criterion) {
-    let mut props = PropertyList::new();
-    props.set(
-        PropertyId::FontSize,
-        PropertyValue::Length(Length::from_pt(12.0)),
+/// Parses `count` blocks with these attributes, which includes computing their
+/// styles.
+fn bench_styles(c: &mut Criterion, name: &str, count: usize, attributes: impl Fn(usize) -> String) {
+    let blocks: String = (0..count)
+        .map(|n| format!("<fo:block {}>x</fo:block>", attributes(n)))
+        .collect();
+    let document = format!(
+        r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format"><fo:layout-master-set><fo:simple-page-master master-name="p"><fo:region-body/></fo:simple-page-master></fo:layout-master-set><fo:page-sequence master-reference="p" font-size="11pt"><fo:flow flow-name="xsl-region-body">{blocks}</fo:flow></fo:page-sequence></fo:root>"#
     );
-    props.set(PropertyId::Color, PropertyValue::Color(Color::BLACK));
-    props.set(
-        PropertyId::MarginTop,
-        PropertyValue::Length(Length::from_pt(10.0)),
-    );
-
-    c.bench_function("property/access_get", |b| {
-        b.iter(|| {
-            let _ = black_box(props.get(PropertyId::FontSize));
-            let _ = black_box(props.get(PropertyId::Color));
-            let _ = black_box(props.get(PropertyId::MarginTop));
-        });
+    c.bench_function(name, |b| {
+        b.iter(|| FoTreeBuilder::new().parse_str(black_box(&document)));
     });
 }
 
-fn bench_property_inheritance(c: &mut Criterion) {
-    // Create parent property list
-    let mut parent = PropertyList::new();
-    parent.set(
-        PropertyId::FontSize,
-        PropertyValue::Length(Length::from_pt(12.0)),
-    );
-    parent.set(PropertyId::Color, PropertyValue::Color(Color::BLACK));
+/// Every block has other values.
+fn bench_different_styles(c: &mut Criterion) {
+    bench_styles(c, "style/different", 1000, |n| {
+        format!(r#"font-size="1em + {n}pt" margin="{n}pt 2em" border="1pt solid gray""#)
+    });
+}
 
-    // Create child that inherits
-    let mut child = PropertyList::new();
-    child.set(
-        PropertyId::FontWeight,
-        PropertyValue::String(Cow::Borrowed("bold")),
-    );
-
-    c.bench_function("property/inheritance_lookup", |b| {
-        b.iter(|| {
-            // Simulate inheritance lookup
-            let _ = black_box(child.get(PropertyId::FontWeight));
-            let _ = black_box(parent.get(PropertyId::FontSize));
-            let _ = black_box(parent.get(PropertyId::Color));
-        });
+/// All blocks have the same values, as in the rows of a table.
+fn bench_equal_styles(c: &mut Criterion) {
+    bench_styles(c, "style/equal", 1000, |_| {
+        r#"font-size="1.2em" margin="3pt 2em" border="1pt solid gray""#.to_string()
     });
 }
 
@@ -560,8 +498,8 @@ criterion_group!(
 criterion_group!(
     property_benches,
     bench_property_parsing,
-    bench_property_access,
-    bench_property_inheritance,
+    bench_different_styles,
+    bench_equal_styles,
     bench_length_conversions
 );
 

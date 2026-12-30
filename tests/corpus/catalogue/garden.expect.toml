@@ -1,0 +1,155 @@
+summary = "A catalogue with a picture for each product in two columns, and headings over both of them."
+
+[[check]]
+kind = "page-count"
+expect = 2
+derivation = """
+The body is 841.89 - 72 - 60 = 709.89 high. Borders collapse if nothing else is said, so that half of
+the line below a product is beyond the 72 of its row: 72.25. Eleven tools in two columns are six rows
+with 6 between them, 463.5; with the heading 493.5. The next heading needs 12 + 24 + 6, and 174.39
+are left: two rows (150.5). The other ten products are five rows on page 2, 385.25, and the last
+lines follow."""
+
+[[check]]
+kind = "fill"
+page = 1
+colour = "#335533"
+area = [36, 66, 559.28, 90]
+derivation = """
+The padding rectangle of the heading: 4 + 16 + 4 high. It spans both columns, and margin="0pt" puts
+its edges at the margins."""
+
+[[check]]
+kind = "anchor"
+page = 1
+word = "Tools"
+left = 42
+baseline = 81.07
+derivation = "36 + 6; 66 + 4 + (16 + 0.511 x 12) / 2."
+
+[[check]]
+kind = "image"
+page = 1
+area = [40, 100.04, 100, 160.04]
+derivation = """
+The first product begins at 90 + 6. 4 of padding, and a half-leading of 0.04. The picture has as
+many pixels in both directions."""
+
+[[check]]
+kind = "anchor"
+page = 1
+word = "Hand"
+left = 112
+baseline = 108.3
+derivation = "The first column of 72 and 4 of padding; 96 + 4 + 8.30."
+
+[[check]]
+kind = "anchor"
+page = 1
+word = "41.30"
+right = 284.64
+baseline = 144.3
+derivation = """
+A column is (523.28 - 18) / 2 = 252.64 wide, less 4. The name 12, two lines of 10, 4 of space: 96 + 4 +
+36 + 8.30 = 144.30."""
+
+[[check]]
+kind = "offset"
+page = 1
+from = "Hand"
+to = "Weeding"
+dx = 0
+dy = 78.25
+derivation = "The row is 72 high, half of the line below it 0.25, and the space 6."
+
+[[check]]
+kind = "anchor"
+page = 1
+word = "Leaf"
+left = 382.64
+baseline = 108.3
+derivation = """
+The seventh of eleven is the first one of the second column, which begins at 36 + 252.64 + 18 =
+306.64."""
+
+[[check]]
+kind = "rule"
+page = 1
+orientation = "horizontal"
+at = 168
+from = 36
+to = 288.64
+width = 0.5
+colour = "#999999"
+derivation = "The middle of a collapsed border is on the grid: 96 + 72, in the first column."
+
+[[check]]
+kind = "anchor"
+page = 1
+word = "Water"
+nth = 1
+left = 42
+baseline = 586.57
+derivation = """
+The six rows end at 96 + 463.5 = 559.5; the space after the last product is left out at the end of the columns. 12 of
+space, and 15.07 as above."""
+
+[[check]]
+kind = "words"
+page = 1
+within = [100, 600, 560, 614]
+expect = "Watering can Spray nozzle"
+derivation = "Two rows are left on the page: 12 and 13 in the first column, 14 and 15 in the second."
+
+[[check]]
+kind = "words"
+page = 1
+within = [100, 679, 560, 694]
+expect = "Garden hose Hose reel"
+derivation = "The second row."
+
+[[check]]
+kind = "words"
+page = 2
+within = [100, 66, 560, 82]
+expect = "Rain barrel Hand pump"
+derivation = "The ten products of the page are five rows; products 16 and 21."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "Rain"
+nth = 1
+baseline = 78.3
+derivation = "66 + 4 + 8.30."
+
+[[check]]
+kind = "fill"
+page = 2
+colour = "#335533"
+area = [36, 463.25, 559.28, 487.25]
+derivation = "66 + 5 x 78.25 - 6 = 451.25, and 12."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "Send"
+left = 36
+baseline = 501.55
+derivation = "487.25 + 6 + 8.30, over both columns."
+
+[[check]]
+kind = "offset"
+page = 2
+from = "Send"
+to = "parcel."
+dx = 0
+dy = 12
+derivation = "The first line holds 494.7 of 754.8pt, and the next word does not fit in 523.28."
+
+[[check]]
+kind = "words"
+page = 2
+within = [30, 790, 565, 806]
+expect = "All prices include tax. 2"
+derivation = "The footer."

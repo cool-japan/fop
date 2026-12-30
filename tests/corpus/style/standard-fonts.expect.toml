@@ -1,0 +1,99 @@
+summary = """
+Font selection by family, weight and style (XSL-FO 1.1, 7.9). User-reported defect: bold
+and font family."""
+
+[[check]]
+kind = "style"
+word = "F01"
+font = "Helvetica"
+size = 10
+derivation = "family Helvetica, weight normal, style normal."
+
+[[check]]
+kind = "style"
+word = "F02"
+font = "Helvetica-Bold"
+size = 10
+derivation = "family Helvetica, weight bold, style normal."
+
+[[check]]
+kind = "style"
+word = "F03"
+font = "Helvetica-Oblique"
+size = 10
+derivation = "family Helvetica, weight normal, style italic."
+
+[[check]]
+kind = "style"
+word = "F04"
+font = "Helvetica-BoldOblique"
+size = 10
+derivation = """
+family Helvetica, weight 700, style oblique; 700 is bold and the standard families have
+only one slanted face."""
+
+[[check]]
+kind = "style"
+word = "F05"
+font = "Times-Roman"
+size = 10
+derivation = "family Times, weight normal, style normal."
+
+[[check]]
+kind = "style"
+word = "F06"
+font = "Times-Bold"
+size = 10
+derivation = "family Times, weight bold, style normal."
+
+[[check]]
+kind = "style"
+word = "F07"
+font = "Times-Italic"
+size = 10
+derivation = "family Times, weight normal, style italic."
+
+[[check]]
+kind = "style"
+word = "F08"
+font = "Times-BoldItalic"
+size = 10
+derivation = """
+family Times, weight 700, style oblique; 700 is bold and the standard families have only
+one slanted face."""
+
+[[check]]
+kind = "style"
+word = "F09"
+font = "Courier"
+size = 10
+derivation = "family Courier, weight normal, style normal."
+
+[[check]]
+kind = "style"
+word = "F10"
+font = "Courier-Bold"
+size = 10
+derivation = "family Courier, weight bold, style normal."
+
+[[check]]
+kind = "style"
+word = "F11"
+font = "Courier-Oblique"
+size = 10
+derivation = "family Courier, weight normal, style italic."
+
+[[check]]
+kind = "style"
+word = "F12"
+font = "Courier-BoldOblique"
+size = 10
+derivation = """
+family Courier, weight 700, style oblique; 700 is bold and the standard families have
+only one slanted face."""
+
+[[check]]
+kind = "style"
+word = "F13"
+font = "Courier"
+derivation = "The first family of the list does not exist, so the second one is used (7.9.2)."

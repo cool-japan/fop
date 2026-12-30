@@ -2,7 +2,11 @@
 resolver = "2"
 members = [
     "crates/fop-types",
+    "crates/fop-context",
+    "crates/fop-resources",
+    "crates/fop-fonts",
     "crates/fop-core",
+    "crates/fop-xslt",
     "crates/fop-layout",
     "crates/fop-render",
     "crates/fop-cli",
@@ -14,7 +18,11 @@ members = [
 default-members = [
     ".",
     "crates/fop-types",
+    "crates/fop-context",
+    "crates/fop-resources",
+    "crates/fop-fonts",
     "crates/fop-core",
+    "crates/fop-xslt",
     "crates/fop-layout",
     "crates/fop-render",
     "crates/fop-pdf-renderer",
@@ -22,92 +30,170 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.3"
+version = "0.2.0"
 edition = "2021"
-# aes 0.9 and resvg 0.51 need it.
-rust-version = "1.89"
 authors = ["COOLJAPAN OU (Team KitaSan)"]
 license = "Apache-2.0"
 repository = "https://github.com/cool-japan/fop"
 homepage = "https://github.com/cool-japan/fop"
+# The highest rust-version among the dependencies, which aes 0.9 declares.
+rust-version = "1.89"
+
+# Each crate takes these with `[lints] workspace = true`.
+[workspace.lints.rust]
+# Not one crate has unsafe code of its own. fop-python and fop-wasm need no exception either:
+# the lint does not look at what the macros of pyo3 and wasm-bindgen write.
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+# Tests may use it, see clippy.toml.
+unwrap_used = "warn"
 
 [package]
 name = "fop"
 version.workspace = true
 edition.workspace = true
-rust-version.workspace = true
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "FOP (Formatting Objects Processor) — Apache FOP-compatible XSL-FO processor in pure Rust"
+description = "XSL-FO processor in Rust: converts XSL-FO, or XML with an XSLT stylesheet, to PDF, PostScript, SVG, PNG, JPEG and text"
 documentation = "https://docs.rs/fop"
 categories = ["text-processing", "parser-implementations", "rendering"]
 keywords = ["xsl-fo", "pdf", "formatter", "xml", "typography"]
 readme = "README.md"
-autoexamples = false
+rust-version.workspace = true
+exclude = ["/.github", "/.gitignore", "/TODO.md", "/clippy.toml", "/deny.toml"]
+
+[lints]
+workspace = true
+
+[features]
+default = ["config", "fs", "gif", "hyphenation", "raster", "segment-icu", "system-fonts", "tiff", "xslt"]
+# The configuration file of Apache FOP, which can name directories with fonts
+config = ["dep:quick-xml", "system-fonts"]
+fs = ["fop-render/fs"]
+gif = ["fop-render/gif"]
+hyphenation = ["fop-render/hyphenation"]
+raster = ["fop-render/raster"]
+segment-icu = ["fop-render/segment-icu"]
+system-fonts = ["fop-render/system-fonts"]
+tiff = ["fop-render/tiff"]
+woff = ["fop-render/woff"]
+xslt = ["dep:fop-xslt", "fs"]
 
 [dependencies]
 fop-types = { workspace = true }
+fop-context = { workspace = true }
+fop-resources = { workspace = true }
+fop-fonts = { workspace = true }
 fop-core = { workspace = true }
 fop-layout = { workspace = true }
-fop-render = { workspace = true, features = ["raster"] }
+fop-render = { workspace = true }
+fop-xslt = { workspace = true, optional = true }
+log = { workspace = true }
+# Reads the configuration file, together with the parser of fop-core
+quick-xml = { workspace = true, optional = true }
+thiserror = { workspace = true }
 
 [dev-dependencies]
+# What the tests and examples need of these, whatever the features of the library are
+fop-xslt = { workspace = true }
+fop-resources = { workspace = true, features = ["fs", "gif", "tiff"] }
+fop-fonts = { workspace = true, features = ["segment-icu", "system-fonts"] }
+fop-render = { workspace = true, features = ["raster", "hyphenation"] }
+oxixml-fo = { workspace = true }
 criterion = { workspace = true }
-png = { workspace = true }
+dejavu = { workspace = true }
+oxiarc-deflate = { workspace = true }
+oxiarc-png = { workspace = true }
 quick-xml = { workspace = true }
 tempfile = { workspace = true }
-ttf-parser = { workspace = true }
+read-fonts = { workspace = true }
+unicode-normalization = { workspace = true }
 fop-pdf-renderer = { workspace = true }
 
 [workspace.dependencies]
 # Internal fop-* crates
-fop-types = { path = "crates/fop-types", version = "0.1.3" }
-fop-core = { path = "crates/fop-core", version = "0.1.3" }
-fop-layout = { path = "crates/fop-layout", version = "0.1.3" }
-fop-render = { path = "crates/fop-render", version = "0.1.3", default-features = false }
-fop-pdf-renderer = { path = "crates/fop-pdf-renderer", version = "0.1.3" }
-fop-cli = { path = "crates/fop-cli", version = "0.1.3" }
+# The library of the package at the top; the front ends choose its features.
+fop = { path = ".", version = "0.2.0", default-features = false }
+fop-types = { path = "crates/fop-types", version = "0.2.0" }
+fop-context = { path = "crates/fop-context", version = "0.2.0" }
+# Features add up over the whole tree, so the libraries take these two without
+# their defaults, and only the front ends switch features on. Otherwise fop-wasm
+# would contain the access to files and the tables of ICU.
+fop-resources = { path = "crates/fop-resources", version = "0.2.0", default-features = false }
+fop-fonts = { path = "crates/fop-fonts", version = "0.2.0", default-features = false }
+fop-core = { path = "crates/fop-core", version = "0.2.0" }
+fop-xslt = { path = "crates/fop-xslt", version = "0.2.0" }
+fop-layout = { path = "crates/fop-layout", version = "0.2.0" }
+fop-render = { path = "crates/fop-render", version = "0.2.0", default-features = false }
+fop-pdf-renderer = { path = "crates/fop-pdf-renderer", version = "0.2.0" }
 # External dependencies
 thiserror = "2.0"
 log = "0.4"
-quick-xml = { package = "oxixml-quickxml-compat", version = "0.1.4", features = ["serialize"] }
+quick-xml = { package = "oxixml-quickxml-compat", version = "0.2.0" }
+oxixml-fo = "0.2.0"
+oxixml-xslt = "0.2.0"
+oxixml-infoset = "0.2.0"
+oxixml-encoding = "0.2.0"
+oxixml-fn = "0.2.0"
+oxixml-catalog = "0.2.0"
+oxixml-xsd = "0.2.0"
 criterion = "0.8"
-# OxiArc's PNG codec has the API of the `png` crate.
-png = { package = "oxiarc-png", version = "0.4.2" }
-jpeg-decoder = "0.3"
 oxiarc-deflate = "0.4.2"
-ttf-parser = "0.25"
-subsetter = "0.2.6"
-# pyo3 0.30 drops Python 3.8 (`abi3-py38`), which fop2 still supports.
-pyo3 = { version = "0.29", features = ["abi3-py38"] }
+oxiarc-jpeg = "0.4.2"
+oxiarc-lzw = "0.4.2"
+oxiarc-png = "0.4.2"
+oxiarc-tiff = { version = "0.4.2", features = ["jpeg"] }
+# Its default, variable-fonts, brings a second version of skrifa and write-fonts
+subsetter = { version = "0.2.6", default-features = false }
+# harfrust takes the `Font` of this version of read-fonts: upgrade them together
+harfrust = "0.16.2"
+read-fonts = "0.47"
+# Patterns for hyphenation inside of the program. Only languages whose patterns have a
+# licence that deny.toml allows are switched on, see fop-layout; NOTICE has the licences.
+hypher = { version = "0.1.8", default-features = false, features = ["alloc"] }
+unicode-bidi = "0.3.18"
+unicode-normalization = "0.1.26"
+unicode-script = "0.5.9"
+unicode-segmentation = "1.14"
+unicode-linebreak = "0.1.5"
+# `lstm` divides texts in Thai, Lao, Khmer and Burmese into words with small models, in
+# place of dictionaries of several megabytes
+icu_segmenter = { version = "2.4", default-features = false, features = ["compiled_data", "lstm"] }
+oxifont-webfont = { version = "0.2.2", features = ["woff1", "woff2"] }
+pyo3 = { version = "0.30", features = ["abi3-py39"] }
 env_logger = "0.11"
-tiny-skia = "0.12"
+# The default png-format brings png and flate2; nothing here uses it
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
+# Its defaults bring flate2 (`svgz`) and a font database of its own; `text` takes the
+# fonts of the job. It uses the same versions of harfrust and read-fonts as FOP.
+usvg = { version = "0.51", default-features = false, features = ["text"] }
+# What usvg reads style sheets with: the limits for SVG images have to see the same rules
+simplecss = "0.2.2"
+# The effects of `filter` in SVG images on pixels
+filtra = { version = "0.1.1", features = ["all"] }
 tempfile = "3.27"
+# The files of DejaVu Sans, for tests only
+dejavu = "2.37"
 anyhow = "1.0"
+# Ctrl-C and SIGTERM in the command line program, without unsafe code
+signal-hook = "0.4.7"
 clap = { version = "4.6", features = ["derive", "cargo"] }
 indicatif = "0.18"
 console = "0.16"
-humantime = "2.4"
-bytesize = "2.9"
 serde_json = "1.0"
-resvg = "0.51"
-usvg = "0.51"
 aes = "0.9"
 cbc = { version = "0.2", features = ["alloc"] }
 sha2 = "0.11"
 md-5 = "0.11"
-jpeg-encoder = "0.7"
 wasm-bindgen = "0.2"
 js-sys = "0.3"
-serde-wasm-bindgen = "0.6"
 wasm-bindgen-test = "0.3"
-# DejaVu Sans as a crate: the font tests need no installed font.
-dejavu = "2.37"
 assert_cmd = "2.2"
-predicates = "3.1"
 getrandom = "0.4"
+stringprep = "0.1.5"
 
 [[bench]]
 name = "fop_benchmarks"
@@ -124,11 +210,23 @@ name = "performance_benchmarks"
 harness = false
 path = "benches/performance_benchmarks.rs"
 
+[[bench]]
+name = "parsing"
+harness = false
+path = "benches/parsing.rs"
+
 [[test]]
 name = "integration"
 path = "tests/integration/mod.rs"
 
+[[test]]
+name = "library"
+path = "tests/library.rs"
+required-features = ["config", "raster", "xslt"]
 
+[[test]]
+name = "corpus"
+path = "tests/corpus/main.rs"
 
 [profile.release]
 lto = true

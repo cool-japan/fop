@@ -1,0 +1,87 @@
+summary = """
+Collapsed borders, also where a page ends between two rows (XSL-FO 1.1, 7.28.1; CSS 2.1,
+17.6.2)."""
+
+[[check]]
+kind = "page-count"
+expect = 2
+derivation = "Half of the 4pt line above the grid 2, half of it below 2, three lines 36, half of the line below the third row 1 and the other half 1 are 42, the height of the body."
+
+[[check]]
+kind = "words"
+page = 1
+expect = "A1 B1 A2 B2 A3 B3"
+derivation = "Three rows."
+
+[[check]]
+kind = "words"
+page = 2
+expect = "A4 B4 end"
+derivation = "The rest."
+
+[[check]]
+kind = "anchor"
+page = 1
+word = "A1"
+left = 20
+baseline = 32.36
+derivation = "There is no line on the left. 20 + 4 + 8.36."
+
+[[check]]
+kind = "anchor"
+page = 1
+word = "B3"
+left = 71
+baseline = 56.36
+derivation = "The line between the columns is 2pt wide, half of it in this cell. No line is between the first three rows."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "A4"
+left = 20
+baseline = 30.36
+derivation = "Below a line of 2pt."
+
+[[check]]
+kind = "anchor"
+page = 2
+word = "end"
+left = 20
+baseline = 46.36
+derivation = "2 + 12 + 4 below the top of the body."
+
+[[check]]
+kind = "fill"
+page = 1
+colour = "#cc0000"
+area = [20, 20, 120, 24]
+derivation = "The border of the table, which wins as the wider one. There is none where the page ends."
+
+[[check]]
+kind = "fill"
+page = 1
+colour = "#0000cc"
+area = [20, 60, 120, 62]
+derivation = "The cells of the third row end here: 20 + 2 + 2 + 36 is the start of their border."
+
+[[check]]
+kind = "fill"
+page = 2
+colour = "#00aa00"
+area = [20, 20, 120, 22]
+derivation = "Without the page break the border of the third row would win, as the first one of two equal ones."
+
+[[check]]
+kind = "fill"
+page = 2
+colour = "#cc0000"
+area = [20, 34, 120, 38]
+derivation = "20 + 2 + 12."
+
+[[check]]
+kind = "fill"
+page = 1
+colour = "#aa00aa"
+area = [69, 20, 71, 62]
+derivation = "The middle is at 20 + 50. It goes up to the outer edges of the lines that it meets."

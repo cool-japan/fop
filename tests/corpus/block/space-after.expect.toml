@@ -1,0 +1,27 @@
+summary = """
+space-after and the resolution of adjacent spaces (XSL-FO 1.1, 4.3.1). User-reported
+defect: space-after."""
+
+[[check]]
+kind = "offset"
+from = "ONE"
+to = "TWO"
+dx = 0
+dy = 32
+derivation = "One 12pt line and 20pt of space."
+
+[[check]]
+kind = "offset"
+from = "TWO"
+to = "THREE"
+dx = 0
+dy = 12
+derivation = "No space between these blocks."
+
+[[check]]
+kind = "offset"
+from = "THREE"
+to = "FOUR"
+dx = 0
+dy = 42
+derivation = "Neither space is forced, so the larger one wins: 12 + max(10, 30), not 12 + 40."

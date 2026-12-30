@@ -3,10 +3,45 @@
 //! These tests verify that text flows correctly across pages with proper
 //! widow and orphan control, respecting XSL-FO pagination constraints.
 
+use super::probe;
+use super::support::probe::Probe;
 use fop_core::FoTreeBuilder;
-use fop_layout::LayoutEngine;
-use fop_render::PdfRenderer;
 use std::io::Cursor;
+
+/// For each paragraph, with its first two words, how many lines of it are on each page that
+/// has any
+fn lines_of(pdf: &Probe, starts: &[&str]) -> Vec<Vec<usize>> {
+    let mut found: Vec<Vec<usize>> = Vec::new();
+    let mut starts = starts.iter().peekable();
+    for page in &pdf.pages {
+        let mut is_new_page = true;
+        for line in page.words.chunk_by(|a, b| a.baseline == b.baseline) {
+            let words: Vec<&str> = line.iter().map(|word| word.text.as_str()).collect();
+            if starts
+                .next_if(|start| words.join(" ").starts_with(**start))
+                .is_some()
+            {
+                found.push(Vec::new());
+                is_new_page = true;
+            }
+            let lines = found.last_mut().expect("test: the first paragraph");
+            if std::mem::take(&mut is_new_page) {
+                lines.push(0);
+            }
+            *lines.last_mut().expect("test: a page") += 1;
+        }
+    }
+    assert!(starts.next().is_none(), "a paragraph is missing: {found:?}");
+    found
+}
+
+/// XSL-FO 1.1, 7.20.6 and 7.20.7: `orphans` lines at least before a break inside of the
+/// paragraph, and `widows` after it
+fn assert_limits(lines: &[usize], orphans: usize, widows: usize) {
+    if let [first, .., last] = lines {
+        assert!(*first >= orphans && *last >= widows, "{lines:?}");
+    }
+}
 
 /// Test basic widow control - prevent too few lines at top of page
 #[test]
@@ -45,14 +80,19 @@ fn test_widow_control_prevents_single_line() {
         .parse(Cursor::new(fo_doc))
         .expect("Failed to parse FO document");
 
-    let engine = LayoutEngine::new();
-    let area_tree = engine.layout(&fo_tree).expect("Failed to layout document");
+    let pdf = probe(&fo_tree);
 
-    let renderer = PdfRenderer::new();
-    let pdf = renderer.render(&area_tree).expect("Failed to render PDF");
-
-    // Should create pages as needed, respecting widow constraints
-    assert!(!pdf.pages.is_empty(), "Should generate at least one page");
+    // 80pt have five lines of 14pt, so all pages but the last two are full.
+    let lines = lines_of(&pdf, &["Line one"]);
+    let [lines] = lines.as_slice() else {
+        panic!("{lines:?}");
+    };
+    assert!(lines.len() >= 3, "{lines:?}");
+    assert_limits(lines, 2, 2);
+    assert!(
+        lines[..lines.len() - 2].iter().all(|count| *count == 5),
+        "{lines:?}"
+    );
 }
 
 /// Test basic orphan control - prevent too few lines at bottom of page
@@ -93,14 +133,12 @@ fn test_orphan_control_prevents_single_line() {
         .parse(Cursor::new(fo_doc))
         .expect("Failed to parse FO document");
 
-    let engine = LayoutEngine::new();
-    let area_tree = engine.layout(&fo_tree).expect("Failed to layout document");
+    let pdf = probe(&fo_tree);
 
-    let renderer = PdfRenderer::new();
-    let pdf = renderer.render(&area_tree).expect("Failed to render PDF");
-
-    // Should respect orphan constraints when breaking pages
-    assert!(!pdf.pages.is_empty(), "Should generate at least one page");
+    let lines = lines_of(&pdf, &["Filler line", "First line"]);
+    assert_limits(&lines[1], 2, 2);
+    // All of it is there: it takes more than the rest of the first page.
+    assert!(pdf.pages.len() >= 2, "{lines:?}");
 }
 
 /// Test custom widow value (widows=3)
@@ -129,16 +167,10 @@ fn test_custom_widow_value() {
         .parse(Cursor::new(fo_doc))
         .expect("Failed to parse FO document");
 
-    let engine = LayoutEngine::new();
-    let area_tree = engine.layout(&fo_tree).expect("Failed to layout document");
+    let pdf = probe(&fo_tree);
 
-    let renderer = PdfRenderer::new();
-    let pdf = renderer.render(&area_tree).expect("Failed to render PDF");
-
-    assert!(
-        !pdf.pages.is_empty(),
-        "Should generate pages with widows=3 constraint"
-    );
+    let lines = lines_of(&pdf, &["Line 1."]);
+    assert_limits(&lines[0], 2, 3);
 }
 
 /// Test custom orphan value (orphans=4)
@@ -169,16 +201,11 @@ fn test_custom_orphan_value() {
         .parse(Cursor::new(fo_doc))
         .expect("Failed to parse FO document");
 
-    let engine = LayoutEngine::new();
-    let area_tree = engine.layout(&fo_tree).expect("Failed to layout document");
+    let pdf = probe(&fo_tree);
 
-    let renderer = PdfRenderer::new();
-    let pdf = renderer.render(&area_tree).expect("Failed to render PDF");
-
-    assert!(
-        !pdf.pages.is_empty(),
-        "Should generate pages with orphans=4 constraint"
-    );
+    let lines = lines_of(&pdf, &["Filler block.", "Line 1."]);
+    assert_eq!(lines[0], [1]);
+    assert_limits(&lines[1], 4, 2);
 }
 
 /// Test widows=1 and orphans=1 (minimal/relaxed constraints)
@@ -207,15 +234,14 @@ fn test_minimal_widow_orphan_constraints() {
         .parse(Cursor::new(fo_doc))
         .expect("Failed to parse FO document");
 
-    let engine = LayoutEngine::new();
-    let area_tree = engine.layout(&fo_tree).expect("Failed to layout document");
+    let pdf = probe(&fo_tree);
 
-    let renderer = PdfRenderer::new();
-    let pdf = renderer.render(&area_tree).expect("Failed to render PDF");
-
+    let lines = lines_of(&pdf, &["Line 1."]);
+    // Each page takes what it has room for.
+    let (last, full) = lines[0].split_last().expect("test: lines");
     assert!(
-        !pdf.pages.is_empty(),
-        "Should generate pages with minimal widow/orphan constraints"
+        *last <= 5 && full.iter().all(|count| *count == 5),
+        "{lines:?}"
     );
 }
 
@@ -255,16 +281,12 @@ fn test_multiple_blocks_different_constraints() {
         .parse(Cursor::new(fo_doc))
         .expect("Failed to parse FO document");
 
-    let engine = LayoutEngine::new();
-    let area_tree = engine.layout(&fo_tree).expect("Failed to layout document");
+    let pdf = probe(&fo_tree);
 
-    let renderer = PdfRenderer::new();
-    let pdf = renderer.render(&area_tree).expect("Failed to render PDF");
-
-    assert!(
-        !pdf.pages.is_empty(),
-        "Should handle multiple blocks with different constraints"
-    );
+    let lines = lines_of(&pdf, &["Paragraph 1:", "Paragraph 2:", "Paragraph 3:"]);
+    for (lines, limit) in lines.iter().zip([3, 1, 2]) {
+        assert_limits(lines, limit, limit);
+    }
 }
 
 /// Test widow/orphan control with keep-together
@@ -296,16 +318,10 @@ fn test_widow_orphan_with_keep_together() {
         .parse(Cursor::new(fo_doc))
         .expect("Failed to parse FO document");
 
-    let engine = LayoutEngine::new();
-    let area_tree = engine.layout(&fo_tree).expect("Failed to layout document");
+    let pdf = probe(&fo_tree);
 
-    let renderer = PdfRenderer::new();
-    let pdf = renderer.render(&area_tree).expect("Failed to render PDF");
-
-    assert!(
-        !pdf.pages.is_empty(),
-        "Should handle keep-together with widow/orphan constraints"
-    );
+    let lines = lines_of(&pdf, &["Filler to", "Line 1."]);
+    assert_eq!(lines[1].len(), 1, "on one page: {lines:?}");
 }
 
 /// Test realistic multi-page document with widow/orphan control
@@ -359,15 +375,18 @@ fn test_realistic_multipage_with_widows_orphans() {
         .parse(Cursor::new(fo_doc))
         .expect("Failed to parse FO document");
 
-    let engine = LayoutEngine::new();
-    let area_tree = engine.layout(&fo_tree).expect("Failed to layout document");
+    let pdf = probe(&fo_tree);
 
-    let renderer = PdfRenderer::new();
-    let pdf = renderer.render(&area_tree).expect("Failed to render PDF");
-
-    // Should generate a multi-page document
-    assert!(
-        !pdf.pages.is_empty(),
-        "Should generate multi-page document with proper widow/orphan control"
-    );
+    let starts = [
+        "Document Title",
+        "First paragraph",
+        "Second paragraph",
+        "Third paragraph",
+        "Final paragraph",
+    ];
+    let lines = lines_of(&pdf, &starts);
+    assert!(pdf.pages.len() > 1, "{lines:?}");
+    for (lines, limit) in lines.iter().zip([1, 2, 2, 3, 2]) {
+        assert_limits(lines, limit, limit);
+    }
 }
