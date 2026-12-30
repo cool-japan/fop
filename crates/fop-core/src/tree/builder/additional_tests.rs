@@ -371,6 +371,8 @@ fn test_parse_multiple_page_sequences_with_content() {
     );
 }
 
+/// It was fatal, without a place, until the owner of the project decided that the rest of the
+/// document is worth more.
 #[test]
 fn test_parse_missing_flow_name_is_error() {
     let xml = r#"<?xml version="1.0"?>
@@ -387,10 +389,17 @@ fn test_parse_missing_flow_name_is_error() {
     </fo:page-sequence>
 </fo:root>"#;
     let cursor = Cursor::new(xml);
-    let result = FoTreeBuilder::new().parse(cursor);
-    assert!(result.is_err(), "Missing flow-name should be an error");
+    let tree = FoTreeBuilder::new().parse(cursor).expect("test: a tree");
+    assert_eq!(
+        errors(&tree),
+        [
+            "line 9, column 9: fo:flow: the required property flow-name is missing; it is laid out \
+          in the region body"
+        ]
+    );
 }
 
+/// See [`test_parse_missing_flow_name_is_error`].
 #[test]
 fn test_parse_missing_master_name_is_error() {
     let xml = r#"<?xml version="1.0"?>
@@ -407,8 +416,125 @@ fn test_parse_missing_master_name_is_error() {
     </fo:page-sequence>
 </fo:root>"#;
     let cursor = Cursor::new(xml);
-    let result = FoTreeBuilder::new().parse(cursor);
-    assert!(result.is_err(), "Missing master-name should be an error");
+    let tree = FoTreeBuilder::new().parse(cursor).expect("test: a tree");
+    assert_eq!(
+        errors(&tree),
+        [
+            "line 4, column 9: fo:simple-page-master: the required property master-name is \
+          missing; the object is left out"
+        ]
+    );
+    let is_master = |node: &FoNode| matches!(node.data, FoNodeData::SimplePageMaster { .. });
+    assert!(!tree.iter().any(|(_, node)| is_master(node)));
+}
+
+/// The problems of a document that are errors
+fn errors(tree: &FoTree) -> Vec<String> {
+    let problems = tree.diagnostics.iter();
+    let errors = problems.filter(|problem| problem.code.is_error());
+    errors.map(ToString::to_string).collect()
+}
+
+/// Every property without which XSL-FO 1.1 leaves an object no meaning, also with an empty
+/// value. What is in the object stays in the tree, where nothing uses it.
+#[test]
+fn objects_without_a_required_property_are_left_out() {
+    let left_out = |name: &str, property: &str| {
+        let given = format!(" {property}=\"x\"");
+        for (attributes, is_missing) in [
+            (String::new(), true),
+            (format!(" {property}=\" \""), true),
+            (given, false),
+        ] {
+            let source = format!(
+                "<fo:root xmlns:fo=\"http://www.w3.org/1999/XSL/Format\">\n  <fo:{name}{attributes}/></fo:root>"
+            );
+            let tree = FoTreeBuilder::new()
+                .parse_str(&source)
+                .expect("test: a tree");
+            let expected = format!(
+                "line 2, column 3: fo:{name}: the required property {property} is missing; the \
+                 object is left out"
+            );
+            let expected = is_missing.then_some(expected);
+            // A space is a character.
+            let expected = expected.filter(|_| property != "character" || attributes.is_empty());
+            assert_eq!(errors(&tree), Vec::from_iter(expected.clone()), "{source}");
+            let (_, node) = tree.iter().nth(1).expect("test: a node");
+            let is_unused = matches!(node.data, FoNodeData::UnsupportedElement { .. });
+            assert_eq!(is_unused, expected.is_some(), "{source}");
+        }
+    };
+    for (name, property) in [
+        ("simple-page-master", "master-name"),
+        ("page-sequence-master", "master-name"),
+        ("single-page-master-reference", "master-reference"),
+        ("repeatable-page-master-reference", "master-reference"),
+        ("conditional-page-master-reference", "master-reference"),
+        ("static-content", "flow-name"),
+        ("external-graphic", "src"),
+        ("page-number-citation", "ref-id"),
+        ("page-number-citation-last", "ref-id"),
+        ("marker", "marker-class-name"),
+        ("retrieve-marker", "retrieve-class-name"),
+        ("retrieve-table-marker", "retrieve-class-name"),
+        ("scaling-value-citation", "ref-id"),
+        ("character", "character"),
+    ] {
+        left_out(name, property);
+    }
+}
+
+/// A link should have a destination (7.23.6, 7.23.8), but its text is there without one.
+#[test]
+fn links_without_a_destination_are_reported() {
+    let found = |object: &str| {
+        let source =
+            format!("<fo:root xmlns:fo=\"http://www.w3.org/1999/XSL/Format\">\n{object}</fo:root>");
+        let tree = FoTreeBuilder::new()
+            .parse_str(&source)
+            .expect("test: a tree");
+        assert_eq!(errors(&tree), [""; 0]);
+        let mut problems = tree.diagnostics.iter().map(|p| (p.code, p.location.line));
+        problems.find(|(code, _)| *code == DiagnosticCode::MissingDestination)
+    };
+    let expected = Some((DiagnosticCode::MissingDestination, 2));
+    for name in ["basic-link", "bookmark"] {
+        assert_eq!(found(&format!("<fo:{name}/>")), expected);
+        assert_eq!(
+            found(&format!("<fo:{name} internal-destination=''/>")),
+            expected
+        );
+        for kind in ["internal", "external"] {
+            assert_eq!(found(&format!("<fo:{name} {kind}-destination='a'/>")), None);
+        }
+    }
+}
+
+/// `xml:id` is no property of XSL-FO. The warning comes once, and only if a reference could
+/// miss it.
+#[test]
+fn xml_id_is_reported() {
+    let found = |blocks: &str| {
+        let source =
+            format!("<fo:root xmlns:fo=\"http://www.w3.org/1999/XSL/Format\">\n{blocks}</fo:root>");
+        let tree = FoTreeBuilder::new()
+            .parse_str(&source)
+            .expect("test: a tree");
+        let mut problems = tree.diagnostics.iter().collect::<Vec<_>>();
+        problems.retain(|p| p.code == DiagnosticCode::UnsupportedExtensionAttribute);
+        problems
+            .into_iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
+    let message = "fo:block: xml:id has no effect in XSL-FO; references go to the property id";
+    assert_eq!(
+        found("<fo:block xml:id='a'/>\n<fo:block xml:id='b'/>"),
+        [format!("line 2, column 1: {message}")]
+    );
+    assert_eq!(found("<fo:block id='b' xml:id='a'/>").len(), 1);
+    assert_eq!(found("<fo:block id='a' xml:id='a'/>"), [""; 0]);
 }
 
 #[test]
@@ -428,6 +554,24 @@ fn the_first_colour_in_cmyk_is_known() {
         assert_eq!(found(&format!("background-color='{value}'")), expected);
     }
     assert_eq!(found("color='rgb-icc(1, 2, 3, p, 1)' id='#CMYK'"), None);
+    for property in ["border", "border-top", "background", "border-before-color"] {
+        let value = "1pt solid CMYK( 0, 1, 1, 0)";
+        let expected = Some((value.to_string(), 3));
+        assert_eq!(found(&format!("{property}='{value}'")), expected);
+    }
+    // Only colours count: no ids, texts and addresses.
+    for other in [
+        "id='cmyk(0,0,0,1)'",
+        "fox:alt-text='the colour cmyk(0,0,0,1)' xmlns:fox='http://xmlgraphics.apache.org/fop/extensions'",
+        "role='cmyk(1)'",
+        "background-image='url(cmyk(1).png)'",
+        "background='url(cmyk(1).png) red'",
+        "background='url(\"rgb-icc(#CMYK)\") red'",
+        "background-color='xcmyk(0,0,0,1)'",
+        "color='rgb-icc(1,2,3,p,1)' border='1pt solid #CMYK'",
+    ] {
+        assert_eq!(found(other), None, "{other}");
+    }
 }
 
 #[test]

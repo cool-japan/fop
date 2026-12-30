@@ -31,6 +31,15 @@ impl Report<'_> {
         }
     }
 
+    /// Reports that a property is missing without which the object cannot be what it is.
+    /// `consequence` says what becomes of it.
+    pub(super) fn missing(&mut self, property: &str, consequence: &str) {
+        self.warn(
+            DiagnosticCode::MissingProperty,
+            &format!("the required property {property} is missing; {consequence}"),
+        );
+    }
+
     /// Warn about a formatting object in the wrong place, once for each kind.
     pub(super) fn nesting(&mut self, violation: &Violation) {
         self.warn_once(

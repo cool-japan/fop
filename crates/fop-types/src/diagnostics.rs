@@ -38,6 +38,11 @@ pub enum DiagnosticCode {
     InvalidNesting,
     /// An `id` is used more than once; the first element keeps it
     DuplicateId,
+    /// A property that the formatting object needs is not there, so that the object is left
+    /// out or gets a value that the document does not have
+    MissingProperty,
+    /// A link or bookmark says nowhere where it leads
+    MissingDestination,
     /// An external entity or DTD subset is not read
     ExternalEntity,
     /// The declared encoding contradicts the bytes of the document
@@ -58,6 +63,8 @@ impl DiagnosticCode {
         Self::MisplacedContent,
         Self::InvalidNesting,
         Self::DuplicateId,
+        Self::MissingProperty,
+        Self::MissingDestination,
         Self::ExternalEntity,
         Self::EncodingMismatch,
     ];
@@ -77,9 +84,18 @@ impl DiagnosticCode {
             Self::MisplacedContent => "fo.misplaced-content",
             Self::InvalidNesting => "fo.invalid-nesting",
             Self::DuplicateId => "fo.duplicate-id",
+            Self::MissingProperty => "fo.missing-property",
+            Self::MissingDestination => "fo.missing-destination",
             Self::ExternalEntity => "fo.external-entity",
             Self::EncodingMismatch => "fo.encoding-mismatch",
         })
+    }
+
+    /// Whether a part of the document is missing from the output or wrong because of it, and
+    /// not only different from what the author may want
+    #[must_use = "the result should be used"]
+    pub const fn is_error(self) -> bool {
+        matches!(self, Self::MissingProperty)
     }
 }
 
@@ -124,7 +140,7 @@ impl Diagnostics {
         Self::default()
     }
 
-    /// Record a problem and log it as a warning
+    /// Record a problem and log it, as a warning unless it [is an error](DiagnosticCode::is_error)
     pub fn warn(&mut self, code: DiagnosticCode, message: impl Into<String>, location: Location) {
         if self.entries.len() >= Self::MAX_KEPT {
             if self.suppressed == 0 {
@@ -141,7 +157,12 @@ impl Diagnostics {
             message: message.into(),
             location,
         };
-        log::warn!("{diagnostic}");
+        let level = if code.is_error() {
+            log::Level::Error
+        } else {
+            log::Level::Warn
+        };
+        log::log!(level, "{diagnostic}");
         self.entries.push(diagnostic);
     }
 
