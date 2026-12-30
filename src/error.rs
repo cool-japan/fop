@@ -87,6 +87,15 @@ struct Details {
 }
 
 impl Error {
+    /// The [code](Self::code) if a document needs an external entity that the access policy
+    /// does not allow. The policy for it is [`AccessPolicy::below`](crate::AccessPolicy::below)
+    /// with the directory of the file.
+    pub const EXTERNAL_ENTITY: &'static str = "external-entity";
+    /// The code if PNG or JPEG output needs a font file for one of the standard fonts, and
+    /// there is none. With [`Context::with_font_file`](crate::Context::with_font_file) and
+    /// the like a program gives one.
+    pub const FONT_MISSING: &'static str = "font-missing";
+
     pub(crate) fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
         Self {
             details: Box::new(Details {
@@ -156,9 +165,11 @@ impl Error {
             FopError::Conformance(_) => ErrorKind::Conformance,
             _ => kind,
         };
-        Self::new(kind, message())
-            .at(place_of(&source))
-            .because(source)
+        let mut error = Self::new(kind, message()).at(place_of(&source));
+        if matches!(source, FopError::FontMissing { .. }) {
+            error.details.code = Some(Self::FONT_MISSING.to_string());
+        }
+        error.because(source)
     }
 
     /// What kind of thing went wrong
@@ -181,8 +192,8 @@ impl Error {
     }
 
     /// A name for programs, for some errors: that of an XSLT error, such as `XTSE0010`; the
-    /// [id](fop_context::EventId) of the event that has stopped the conversion; or what is
-    /// limited, such as `output-bytes`
+    /// [id](fop_context::EventId) of the event that has stopped the conversion; what is
+    /// limited, such as `output-bytes`; [`Self::EXTERNAL_ENTITY`] or [`Self::FONT_MISSING`]
     #[must_use]
     pub fn code(&self) -> Option<&str> {
         self.details.code.as_deref()

@@ -417,7 +417,8 @@ fn check_pdf(
     if job.pdf.render_verify {
         reporter.start_phase("Render-verifying PDF...");
         let phase = Instant::now();
-        let render = || verify::render(pdf, job.dpi, || session.check());
+        let system_fonts = job.context.uses_system_fonts(&job.configuration);
+        let render = || verify::render(pdf, job.dpi, system_fonts, || session.check());
         let pages = signals::while_waiting(render)?;
         reporter.finish_phase(
             &format!("Render-verify complete ({pages} pages)"),

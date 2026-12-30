@@ -38,6 +38,24 @@ use fop_context::EventId;
 use fop_fonts::ShapedLine;
 use fop_layout::area::PageNode;
 use fop_resources::ImageId;
+use fop_types::font_metrics::StandardFont;
+use fop_types::FopError;
+
+/// The error if a standard font has to be drawn and no font can stand in for it
+pub(crate) fn font_missing(font: StandardFont) -> FopError {
+    let name = font.name();
+    let similar = match name {
+        _ if name.starts_with("Helvetica") => "Liberation Sans",
+        _ if name.starts_with("Times") => "Liberation Serif",
+        _ if name.starts_with("Courier") => "Liberation Mono",
+        "Symbol" => "Standard Symbols PS",
+        _ => "D050000L",
+    };
+    FopError::FontMissing {
+        font: name,
+        similar,
+    }
+}
 
 /// A rectangle in points; `x` and `y` are its top left corner.
 #[derive(Debug, Clone, Copy, PartialEq)]

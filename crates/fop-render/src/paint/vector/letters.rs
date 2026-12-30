@@ -215,6 +215,13 @@ impl Compiler<'_> {
             FontKey::Standard(font) => standard_substitute(set, font),
         };
         let face = id.and_then(|id| set.face(id));
+        #[cfg(feature = "raster")]
+        let face = face.or_else(|| match font {
+            FontKey::Standard(font) if self.conversion.draws_with_system_fonts() => {
+                crate::raster::system_substitute(font)
+            }
+            _ => None,
+        });
         self.faces.insert(font, face.clone());
         face
     }
@@ -243,7 +250,9 @@ impl Compiler<'_> {
                      matters",
                     font.name()
                 )));
-                if let Some(color) = plain.filter(|_| !self.needs_outlines) {
+                if self.needs_outlines {
+                    self.lost_font.get_or_insert(font);
+                } else if let Some(color) = plain {
                     self.glyphs(span, (color, is_small_caps), to_scene, ops);
                 }
                 return None;

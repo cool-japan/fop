@@ -50,12 +50,23 @@ pub fn validate(
     (ValidationReport { status, issues }, outcome)
 }
 
-/// Read a PDF back and rasterize every page. `check` comes before each of them.
-pub fn render(pdf: &[u8], dpi: Option<u32>, check: impl Fn() -> CliResult<()>) -> CliResult<usize> {
+/// Read a PDF back and rasterize every page. `check` comes before each of them. Without the
+/// fonts of the system, only the letters of embedded fonts are drawn.
+pub fn render(
+    pdf: &[u8],
+    dpi: Option<u32>,
+    system_fonts: bool,
+    check: impl Fn() -> CliResult<()>,
+) -> CliResult<usize> {
     let renderer = fop_pdf_renderer::PdfRenderer::from_bytes(pdf)
         .or_error(ErrorKind::Validation, || {
             "Render-verify: the generated PDF cannot be read".to_string()
         })?;
+    let renderer = if system_fonts {
+        renderer
+    } else {
+        renderer.without_system_fonts()
+    };
     let pages = renderer.page_count();
     for page in 0..pages {
         check()?;

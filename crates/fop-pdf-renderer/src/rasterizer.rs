@@ -78,6 +78,7 @@ pub struct PageRasterizer<'a> {
     doc: &'a PdfDocument,
     /// Contents of installed fonts, by path
     font_files: HashMap<std::path::PathBuf, Arc<Vec<u8>>>,
+    pub without_system_fonts: bool,
 }
 
 impl<'a> PageRasterizer<'a> {
@@ -85,6 +86,7 @@ impl<'a> PageRasterizer<'a> {
         Self {
             doc,
             font_files: HashMap::new(),
+            without_system_fonts: false,
         }
     }
 
@@ -122,6 +124,7 @@ impl<'a> PageRasterizer<'a> {
             masks: Vec::new(),
             fonts: HashMap::new(),
             font_files: &mut self.font_files,
+            without_system_fonts: self.without_system_fonts,
             diagnostics: &diagnostics,
         };
         ContentInterpreter::new(self.doc, &page.resources, page_h_pt, &diagnostics)
@@ -211,6 +214,7 @@ struct Canvas<'a> {
     /// By resource name
     fonts: HashMap<String, FontState>,
     font_files: &'a mut HashMap<std::path::PathBuf, Arc<Vec<u8>>>,
+    without_system_fonts: bool,
     diagnostics: &'a Diagnostics,
 }
 
@@ -563,13 +567,20 @@ impl Canvas<'_> {
             return None; // reported when the font was loaded
         }
         let name = printable(&font.base_font);
-        let substitute = if font.is_composite() {
+        let substitute = if self.without_system_fonts || font.is_composite() {
             // Its glyph numbers mean nothing in another font.
             None
         } else {
             glyph::resolve_standard14_substitute(&font.base_font)
         };
         let Some(substitute) = substitute else {
+            if self.without_system_fonts {
+                self.diagnostics.font(format!(
+                    "font {name} is not embedded, and installed fonts are not to be used; its \
+                     text is not drawn"
+                ));
+                return None;
+            }
             self.diagnostics.font(format!(
                 "font {name} has no usable embedded or installed font program; its text is not drawn"
             ));

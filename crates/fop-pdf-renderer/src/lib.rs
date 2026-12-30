@@ -69,6 +69,7 @@ struct Readme;
 pub struct PdfRenderer {
     doc: parser::PdfDocument,
     strict: bool,
+    without_system_fonts: bool,
 }
 
 impl PdfRenderer {
@@ -83,9 +84,18 @@ impl PdfRenderer {
         let renderer = Self {
             doc,
             strict: options.strict,
+            without_system_fonts: false,
         };
         renderer.check_complete(renderer.diagnostics())?;
         Ok(renderer)
+    }
+
+    /// Leave out text in fonts that are not embedded, with a [`Diagnostic`], instead
+    /// of drawing the standard 14 fonts with installed ones
+    #[must_use]
+    pub fn without_system_fonts(mut self) -> Self {
+        self.without_system_fonts = true;
+        self
     }
 
     /// Problems found in the structure of the document. The ones of a page are
@@ -114,6 +124,7 @@ impl PdfRenderer {
     pub fn render_page(&self, page_index: usize, dpi: f32) -> Result<RasterPage> {
         let page = self.doc.get_page(page_index)?;
         let mut rasterizer = rasterizer::PageRasterizer::new(&self.doc);
+        rasterizer.without_system_fonts = self.without_system_fonts;
         let raster = rasterizer.render(&page, dpi)?;
         self.check_complete(&raster.diagnostics)?;
         Ok(raster)

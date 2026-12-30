@@ -20,11 +20,12 @@ mod tests;
 pub(crate) use gradient::{Course, Gradient, Spread};
 pub(crate) use replay::{Abilities, Brush, Group, Line, TileUse};
 
-use super::{concat, Frame, Matrix, Painter, Tiles, IDENTITY};
+use super::{concat, font_missing, Frame, Matrix, Painter, Tiles, IDENTITY};
 use crate::engine::Conversion;
 use fonts::Letters;
 use fop_context::{Event, EventId, Severity};
 use fop_resources::{ImageError, ImageFormat, ImageId};
+use fop_types::font_metrics::StandardFont;
 use fop_types::{Color, Location, Result};
 use pixels::{Pixels, Request};
 use replay::Replay;
@@ -151,6 +152,9 @@ pub(crate) struct Scene {
     /// Everything that is written in it
     text: String,
     notes: Vec<Note>,
+    /// The font of a text whose shape is missing in an image without a trace, because no
+    /// font can stand in for it
+    lost_font: Option<StandardFont>,
     /// For a tile that consists of the image
     number: u64,
 }
@@ -298,11 +302,30 @@ impl Vectors {
         Ok(())
     }
 
+    /// Reports what is different in an image.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the job is stopped, or if the shape of a text is missing in pixels.
+    fn report_scene(
+        &mut self,
+        conversion: &Conversion,
+        image: &Placed,
+        scene: &Scene,
+        painter: &impl Painter,
+    ) -> Result<()> {
+        if let Some(font) = scene.lost_font.filter(|_| painter.abilities().is_raster) {
+            return Err(font_missing(font));
+        }
+        self.report(conversion, image, scene.notes.clone())
+    }
+
     /// Paints an image into a frame. If it cannot be shown, that is reported.
     ///
     /// # Errors
     ///
-    /// Fails if the job is stopped.
+    /// Fails if the job is stopped, or if a standard font has to become pixels and there is
+    /// no font for it.
     pub fn paint(
         &mut self,
         conversion: &Conversion,
@@ -321,7 +344,7 @@ impl Vectors {
             painter.image(image.0, frame);
             return Ok(());
         }
-        self.report(conversion, image, scene.notes.clone())?;
+        self.report_scene(conversion, image, &scene, painter)?;
         if scene.is_flattened(conversion, painter) {
             if let Some(pixels) = self.flattened(conversion, image, &scene, frame, painter)? {
                 painter.image(pixels, frame);
@@ -420,7 +443,7 @@ impl Vectors {
             painter.background(image.0, tiles);
             return Ok(());
         }
-        self.report(conversion, image, scene.notes.clone())?;
+        self.report_scene(conversion, image, &scene, painter)?;
         if scene.is_flattened(conversion, painter) {
             let pixels = self.flattened(conversion, image, &scene, tiles.first, painter)?;
             if let Some(pixels) = pixels {

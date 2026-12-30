@@ -166,8 +166,10 @@ impl<'t> Output<'t> {
 
     /// See [`Target::Pages`]
     ///
+    /// Text in PNG and JPEG needs fonts, see [`Context::with_font_file`] and
+    /// `Context::with_system_fonts`.
+    ///
     /// ```
-    /// # #[cfg(feature = "raster")]
     /// # fn main() -> fop::Result<()> {
     /// # let document = r#"<fo:root xmlns:fo="http://www.w3.org/1999/XSL/Format">
     /// #   <fo:layout-master-set>
@@ -186,14 +188,12 @@ impl<'t> Output<'t> {
     ///     pages.push(page);
     ///     Ok(())
     /// };
-    /// let output = Output::to_pages(Format::Png, &mut add);
+    /// let output = Output::to_pages(Format::Svg, &mut add);
     /// process(Input::text(document), output, &Context::new())?;
     /// assert_eq!(pages.len(), 2);
-    /// assert!(pages[1].starts_with(b"\x89PNG"));
+    /// assert!(String::from_utf8_lossy(&pages[1]).contains("Two"));
     /// # Ok(())
     /// # }
-    /// # #[cfg(not(feature = "raster"))]
-    /// # fn main() {}
     /// ```
     #[must_use]
     pub fn to_pages<F>(options: impl Into<OutputOptions>, receiver: &'t mut F) -> Self

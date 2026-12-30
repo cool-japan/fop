@@ -70,6 +70,18 @@ pub enum FopError {
     #[error("Font error: {0}")]
     Font(String),
 
+    /// Text has to be drawn, and there is no font file for one of the 14 standard fonts
+    #[error(
+        "the font {font} has to be drawn, but there is no font file that can stand in for it; \
+         give one with the same widths, such as {similar}, or allow the fonts of the system"
+    )]
+    FontMissing {
+        /// Name of the standard font
+        font: &'static str,
+        /// The family of a font that can stand in for it
+        similar: &'static str,
+    },
+
     /// An image cannot be used
     #[error("Image error: {0}")]
     Image(String),
@@ -125,6 +137,15 @@ mod tests {
                 },
                 "Not an XSL-FO document at line 5, column 12: the root element is html, \
                  expected {http://www.w3.org/1999/XSL/Format}root",
+            ),
+            (
+                FopError::FontMissing {
+                    font: "Times-Bold",
+                    similar: "Liberation Serif",
+                },
+                "the font Times-Bold has to be drawn, but there is no font file that can stand in \
+                 for it; give one with the same widths, such as Liberation Serif, or allow the \
+                 fonts of the system",
             ),
             (
                 FopError::LimitExceeded {

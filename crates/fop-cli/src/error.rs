@@ -117,7 +117,31 @@ impl From<fop::Error> for CliError {
             fop::ErrorKind::Io => ErrorKind::Io,
             _ => ErrorKind::Conversion,
         };
-        Self::new(kind, anyhow::Error::new(error))
+        let Some(advice) = error.code().and_then(advice) else {
+            return Self::new(kind, anyhow::Error::new(error));
+        };
+        let error = Self::new(kind, anyhow::Error::new(error));
+        let causes = error.causes().into_iter().rev();
+        let source = causes.fold(anyhow::anyhow!(advice), |source, cause| {
+            source.context(cause)
+        });
+        let source = source.context(error.message());
+        Self { source, ..error }
+    }
+}
+
+/// The options that help against an error of the library
+fn advice(code: &str) -> Option<&'static str> {
+    match code {
+        fop::Error::EXTERNAL_ENTITY => Some(
+            "to allow it, name the file or a directory above it with --allow, and also those of \
+             the pictures and of what the stylesheet loads, or map it with --catalog",
+        ),
+        fop::Error::FONT_MISSING => Some(
+            "to give a font, use --font-file or --font-dir; without --no-system-fonts the \
+             installed fonts are used, unless the configuration has fonts and no <auto-detect/>",
+        ),
+        _ => None,
     }
 }
 

@@ -99,27 +99,68 @@ fn a_font_of_the_options_is_used_in_every_format() {
     }
 }
 
-/// PNG and JPEG show the standard fonts with others. Where the fonts of the system are not
-/// wanted, one of them is not used without a word.
+/// Without the fonts of the system, none of them is used, also not in PNG and JPEG (a decision
+/// of the owner for 0.2.0). An error names the font that is missing and the options that help.
 #[test]
-fn a_font_of_the_system_in_place_of_a_standard_one_is_reported() {
+fn no_font_of_the_system_is_used_against_the_wish_of_the_user() {
     let dir = Dir::new();
-    let run = |args: &[&str]| {
-        let mut all = vec!["-q", "input.fo", "o.png"];
+    dir.write("own.ttf", latin_font("Own"));
+    std::fs::create_dir(dir.path("fonts")).expect("test: directory");
+    dir.write("fonts/own.ttf", latin_font("Own"));
+    let config = "<fop><renderers><renderer mime='image/png'><fonts/></renderer>\
+                  <renderer mime='image/jpeg'><fonts/></renderer></renderers></fop>";
+    dir.write("no-auto.xconf", config);
+    let run = |output: &str, args: &[&str]| {
+        let mut all = vec!["-q", "input.fo", output];
         all.extend(args);
         dir.fop(&all)
     };
-    let found = run(&["--no-system-fonts"]);
-    if found.stderr.contains("needs fonts, but none") {
-        return; // This computer has no such fonts.
+    for output in ["o.png", "o.jpg"] {
+        // As in Apache FOP, a configuration of fonts has to ask for those of the system.
+        for without in [&["--no-system-fonts"][..], &["-c", "no-auto.xconf"]] {
+            let found = run(output, without).expect_code(1);
+            for text in [
+                "has to be drawn, but there is no font file that can stand in for it",
+                "such as Liberation",
+                "--font-file or --font-dir",
+                "<auto-detect/>",
+            ] {
+                assert!(found.stderr.contains(text), "{output}: {}", found.stderr);
+            }
+            assert!(!dir.exists(output));
+        }
+        for own in [["--font-file", "own.ttf"], ["--font-dir", "fonts"]] {
+            let found = run(output, &[&["--no-system-fonts"], &own[..]].concat());
+            assert_eq!(found.expect_code(0).stderr, "");
+            std::fs::remove_file(dir.path(output)).expect("test: remove");
+        }
     }
-    let event = "[fonts.system-font-used]";
-    found.expect_code(0).expect_stderr(event);
-    assert_eq!(count(&run(&["--no-system-fonts"]).stderr, event), 1);
-    assert_eq!(run(&[]).expect_code(0).stderr, "");
-    run(&["--no-system-fonts", "--abort-on", "warning"])
-        .expect_code(1)
-        .expect_stderr("Stopped by the event fonts.system-font-used");
+    // These formats have the standard fonts themselves.
+    for output in ["o.pdf", "o.ps", "o.svg"] {
+        assert_eq!(
+            run(output, &["--no-system-fonts"]).expect_code(0).stderr,
+            ""
+        );
+    }
+    // Text under the filter of a picture is drawn in every format.
+    let picture = "<svg xmlns='http://www.w3.org/2000/svg' width='90' height='30' \
+                   font-family='Courier'><filter id='f'><feGaussianBlur stdDeviation='1'/>\
+                   </filter><text y='20' filter='url(#f)'>Word</text></svg>";
+    dir.write("p.svg", picture);
+    dir.write("picture.fo", picture_document("p.svg"));
+    let none = ["-q", "picture.fo", "p.pdf", "--no-system-fonts"];
+    let found = dir.fop(&none).expect_code(1);
+    let expected = "the font Courier has to be drawn";
+    assert!(found.stderr.contains(expected), "{}", found.stderr);
+    dir.fop(&[&none[..], &["--font-file", "own.ttf"]].concat())
+        .expect_code(0);
+
+    let found = run("o.pdf", &["--no-system-fonts", "--render-verify"]).expect_code(0);
+    assert!(
+        found.stderr.contains("installed fonts are not to be used"),
+        "{}",
+        found.stderr
+    );
 }
 
 /// Outside of the allowed directories, a file that is there and one that is not get

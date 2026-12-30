@@ -72,7 +72,6 @@ fn every_format_is_that_of_the_library() {
         let input = || Input::file(dir.path("document.fo"));
         let run = |extension: &str, options: &[&str]| {
             let output = format!("command.{extension}");
-            // PNG and JPEG would take fonts of the system for the standard ones.
             let mut args = vec!["-q", "--no-system-fonts", "document.fo", &output];
             args.extend(options);
             dir.fop(&args).expect_code(0);

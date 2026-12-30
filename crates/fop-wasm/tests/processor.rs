@@ -587,6 +587,28 @@ fn stylesheets() {
     assert_eq!(error.place, Some((8, 1)));
 }
 
+/// There are no fonts of the system here. What needs one names the method that adds it.
+#[cfg(feature = "raster")]
+#[test]
+fn pictures_of_text_need_a_font() {
+    let mut processor = FopProcessor::new();
+    let fo = document("<fo:block font-family='Helvetica'>One</fo:block>");
+    for format in ["png", "jpeg"] {
+        let error = try_convert(&mut processor, &fo, format).0;
+        let error = error.expect_err("test: no font");
+        assert!(
+            error.contains("the font Helvetica has to be drawn"),
+            "{error}"
+        );
+        assert!(error.ends_with("; add the font with addFont"), "{error}");
+    }
+    // Without text no font is necessary.
+    let drawing = document("<fo:block height='9pt' background-color='red'>\u{a0}</fo:block>");
+    assert!(!convert(&mut processor, &drawing, "png").0.is_empty());
+    processor.add_font_bytes(&font()).expect("test: font");
+    assert!(!convert(&mut processor, &fo, "png").0.is_empty());
+}
+
 #[cfg(feature = "config")]
 #[test]
 fn a_configuration_names_resources() {

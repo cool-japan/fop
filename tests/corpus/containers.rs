@@ -394,6 +394,15 @@ fn sample(conversion: &Conversion, page: &PageArea) -> Vec<([usize; 2], [u8; 3])
     out
 }
 
+/// The standard fonts, and one to draw them with in pictures. Fonts of the system are not
+/// used unless somebody asks for them (a decision of the owner for 0.2.0).
+pub fn font_for_pictures() -> std::sync::Arc<fop_fonts::FontSet> {
+    let letters: String = (' '..='~').collect();
+    let font = crate::widths::build_font::FontBuilder::new("Boxes").chars(&letters, 500);
+    let fonts = fop_fonts::FontSetBuilder::new().add_bytes(font.build().into());
+    fonts.build(&Context::default()).expect("test: fonts")
+}
+
 /// Returns how many points of a colour have been compared.
 pub fn compare_pixels(conversion: &Conversion, fo: &str, pages: &[PageArea]) -> usize {
     let tree = parse(fo).expect("test: parsed");
@@ -429,7 +438,7 @@ pub fn compare_pixels(conversion: &Conversion, fo: &str, pages: &[PageArea]) -> 
 /// Documents with everything in each other
 #[test]
 fn nested_containers_are_painted_alike_in_every_format() {
-    let engine = fop_render::Engine::default();
+    let engine = fop_render::Engine::new(font_for_pictures());
     let (mut boxes, mut turned, mut links) = (0, 0, 0);
     let (mut places, mut pixels, mut numbers) = (0, 0, 0);
     for seed in 1..=25 {
