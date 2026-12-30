@@ -300,7 +300,7 @@ The parser accepts 17 more elements, for example `fo:character`, `fo:wrapper`, `
 
 ## Examples
 
-The programs in `examples/` show the Rust API. They are not Cargo targets, so `cargo run --example` does not find them; to run one, copy it into a project that depends on the fop crates. Two of them do not work: `streaming_demo` does not compile, and `generate_japanese_pdfs` reads input files that are not in the repository.
+The programs in `examples/` show the Rust API. They are not Cargo targets, so `cargo run --example` does not find them; to run one, copy it into a project that depends on the fop crates. Two of them do not work: `streaming_demo` does not compile, and `generate_japanese_pdfs` reads input files that are not in the repository. `i18n_multi_font` looks for its fonts in the folders of Debian and Ubuntu only; on another system, change its list of paths.
 
 | Example | Description |
 |---------|-------------|
