@@ -313,7 +313,8 @@ The number of `--jobs` changes nothing. Files that are encrypted with AES always
   document or a limit, 2 about the command, 4 about files, and 70 is a defect of FOP. **A
   document with a missing picture has the exit code 0**; `--abort-on error` changes that.
 - `-q` leaves only warnings and errors, on stderr, one on each line. `--output-format json` writes
-  one JSON object to stdout with the status, the events with their names, lines and columns, and
+  one JSON object to stdout with the status, after a failure its kind and place, the events with
+  their names, lines and columns, and
   with `--stats` pages, times and sizes. Programs should look at names such as
   `resources.not-found`, not at the texts.
 - SIGTERM, SIGINT and SIGHUP stop a run without leaving files, with the exit codes 143, 130 and 129.
