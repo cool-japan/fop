@@ -53,8 +53,8 @@ pub(in crate::pdf) struct DocumentStream<W> {
     /// The names in `shared` with their places there
     pub(super) names: HashMap<String, usize>,
     profiles: HashMap<Arc<[u8]>, ObjectRef>,
-    /// Links to places on later pages, with their object and that of their page
-    waiting: Vec<(ObjectRef, ObjectRef, WrittenLink)>,
+    /// The pages with links to places on later pages
+    waiting: Vec<WaitingPage>,
     /// The elements of a tagged document
     pub structure: Option<Structure>,
     /// Collected only if the document has to conform to PDF/A or PDF/UA
@@ -63,10 +63,18 @@ pub(in crate::pdf) struct DocumentStream<W> {
     facts: BTreeMap<usize, PageFacts>,
 }
 
-/// A link with its key in the parent tree
-struct WrittenLink {
-    link: LinkAnnotation,
-    key: Option<i64>,
+/// A page with links whose places are not known yet: they can be on later pages or on none.
+/// The array of its annotations is an object of its own, which is written at the end.
+struct WaitingPage {
+    page: ObjectRef,
+    annotations: ObjectRef,
+    /// In their order. Those that lead to a known place are written.
+    links: Vec<PageLink>,
+}
+
+enum PageLink {
+    Written(ObjectRef),
+    Waiting(LinkAnnotation),
 }
 
 /// Pages in a node of the page tree in PDF/A-1, where an array has at most 8191 elements (ISO
@@ -448,7 +456,6 @@ impl<W: Write> DocumentStream<W> {
             page.contents.push(target);
         }
         let dict = self.resources(page.content_use.as_ref(), &page.own)?;
-        let annotations = self.writer.allocate_many(page.links.len());
         let contents = match page.contents.as_slice() {
             [content] => (*content).into(),
             contents => PdfValue::Array(references(contents)),
@@ -463,40 +470,98 @@ impl<W: Write> DocumentStream<W> {
         let size = page.size;
         // The first pages are below the root itself.
         let node = (page.index / PAGES_IN_NODE).checked_sub(1);
-        let node = node.and_then(|node| self.page_nodes.get(node));
+        let node = node.and_then(|node| self.page_nodes.get(node)).copied();
+        let has_links = !page.links.is_empty();
+        let facts = (compliance != PdfCompliance::Standard)
+            .then(|| PageFacts::new(page.content_use, size, &page.links, page.has_groups));
+        let annotations = self.write_links(target, std::mem::take(&mut page.links))?;
         let mut dict = page_dict(
-            node.copied().unwrap_or(self.page_tree),
+            node.unwrap_or(self.page_tree),
             size,
             dict,
             contents,
-            &annotations,
+            annotations,
             is_transparent,
         );
         if let Some(key) = key {
             dict.insert("StructParents", key);
         }
-        if self.structure.is_some() && !page.links.is_empty() {
+        if self.structure.is_some() && has_links {
             // The order of the structure is that of the keyboard as well.
             dict.insert("Tabs", PdfValue::name("S"));
         }
         self.writer.write_dict(page.target, dict)?;
-        if compliance != PdfCompliance::Standard {
-            let facts = PageFacts::new(page.content_use, size, &page.links, page.has_groups);
+        if let Some(facts) = facts {
             self.facts.insert(page.index, facts);
         }
-        for (annotation, link) in annotations.into_iter().zip(page.links) {
-            let key = link.mark.zip(self.structure.as_mut());
-            let key = key.and_then(|(m, all)| all.add_annotation(m, target, annotation));
-            let link = WrittenLink { link, key };
-            let waits = match &link.link.destination {
-                LinkDestination::Internal(id) => !self.document.destinations.contains_key(id),
-                LinkDestination::External(..) | LinkDestination::Attachment(_) => false,
-            };
-            if waits {
-                self.waiting.push((annotation, page.target, link));
+        Ok(())
+    }
+
+    /// Writes the links of a page that lead to a known place. The result is the value of
+    /// `/Annots`, if there are any links.
+    fn write_links(
+        &mut self,
+        page: ObjectRef,
+        links: Vec<LinkAnnotation>,
+    ) -> Result<Option<PdfValue>> {
+        if links.is_empty() {
+            return Ok(None);
+        }
+        let mut found = Vec::with_capacity(links.len());
+        for link in links {
+            found.push(if self.is_lost(&link) {
+                PageLink::Waiting(link)
             } else {
-                self.write_link(annotation, page.target, &link)?;
+                PageLink::Written(self.write_link(page, &link)?)
+            });
+        }
+        let written = found.iter().map(|link| match link {
+            PageLink::Written(annotation) => Some(*annotation),
+            PageLink::Waiting(_) => None,
+        });
+        if let Some(written) = written.collect::<Option<Vec<_>>>() {
+            return Ok(Some(PdfValue::Array(references(&written))));
+        }
+        let annotations = self.writer.allocate();
+        self.waiting.push(WaitingPage {
+            page,
+            annotations,
+            links: found,
+        });
+        Ok(Some(annotations.into()))
+    }
+
+    /// Whether a link leads to an object that has been on no page so far
+    fn is_lost(&self, link: &LinkAnnotation) -> bool {
+        match &link.destination {
+            LinkDestination::Internal(id) => !self.document.destinations.contains_key(id),
+            LinkDestination::External(..) | LinkDestination::Attachment(_) => false,
+        }
+    }
+
+    /// Writes the links that have waited for their places. One to an object that is on no
+    /// page is left out, because it would do nothing.
+    fn write_waiting(&mut self) -> Result<()> {
+        for waiting in std::mem::take(&mut self.waiting) {
+            let mut written = Vec::with_capacity(waiting.links.len());
+            for link in waiting.links {
+                match link {
+                    PageLink::Written(annotation) => written.push(annotation),
+                    PageLink::Waiting(link) if self.is_lost(&link) => {
+                        // A link needs an annotation (ISO 14289-1, 7.18.5).
+                        if let Some((structure, (element, _))) =
+                            self.structure.as_mut().zip(link.mark)
+                        {
+                            if structure.kind(element) == "Link" {
+                                structure.set_kind(element, "Span");
+                            }
+                        }
+                    }
+                    PageLink::Waiting(link) => written.push(self.write_link(waiting.page, &link)?),
+                }
             }
+            let annotations = PdfValue::Array(references(&written));
+            self.writer.write(waiting.annotations, &annotations)?;
         }
         Ok(())
     }
@@ -516,12 +581,11 @@ impl<W: Write> DocumentStream<W> {
         page.has_groups || content.is_some_and(|content| content.names.iter().any(is_mixed))
     }
 
-    fn write_link(
-        &mut self,
-        annotation: ObjectRef,
-        page: ObjectRef,
-        WrittenLink { link, key }: &WrittenLink,
-    ) -> Result<()> {
+    /// Writes a link and returns its object.
+    fn write_link(&mut self, page: ObjectRef, link: &LinkAnnotation) -> Result<ObjectRef> {
+        let annotation = self.writer.allocate();
+        let key = link.mark.zip(self.structure.as_mut());
+        let key = key.and_then(|(mark, all)| all.add_annotation(mark, page, annotation));
         // ISO 19005-3, 6.3.3: every other annotation than a link has an appearance.
         let appearance = match &link.destination {
             LinkDestination::Attachment(_) => {
@@ -545,9 +609,10 @@ impl<W: Write> DocumentStream<W> {
         };
         let mut dict = link_annotation(link, page, &targets, appearance);
         if let Some(key) = key {
-            dict.insert("StructParent", *key);
+            dict.insert("StructParent", key);
         }
-        self.writer.write_dict(annotation, dict)
+        self.writer.write_dict(annotation, dict)?;
+        Ok(annotation)
     }
 
     /// Fails if the document cannot conform to what it has to.
@@ -576,9 +641,7 @@ impl<W: Write> DocumentStream<W> {
 
     /// Writes the rest of the file and returns the output.
     pub fn finish(mut self) -> Result<W> {
-        for (annotation, page, link) in std::mem::take(&mut self.waiting) {
-            self.write_link(annotation, page, &link)?;
-        }
+        self.write_waiting()?;
         let level = self.document.compliance.pdfa();
         let compliance = self.document.compliance;
         let fonts = if compliance != PdfCompliance::Standard {
