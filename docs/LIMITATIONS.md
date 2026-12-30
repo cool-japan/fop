@@ -1,9 +1,9 @@
 # Limitations
 
 This page describes version 0.2.0, **which is in development**, and is based on
-tests and on conversions with the `fop` command. Versions 0.1.0 to 0.1.2 have
-the same limits and more: they were described as complete and ready for
-production, which was wrong.
+tests and on conversions with the `fop` command. Versions 0.1.x have
+the same limits and more: up to 0.1.2 they were described as complete and ready
+for production, which was wrong.
 
 XSL-FO input that is not supported gives a warning, except for a few properties named under
 [Styles](#styles), and so does content that does not fit where it should be. Read the
@@ -395,8 +395,9 @@ still be unusable.
 - `convert` and `convert_pages` in Python and the functions in WebAssembly return the whole
   output, unlike `write` in Python, and SVG for standard output
   is made as a whole too. The memory of WebAssembly never shrinks, and ends at 4 GB.
-- No comparison with the speed or memory use of Apache FOP exists. The figures
-  in earlier versions of the documentation had no basis.
+- No comparison of this version with the speed or memory use of Apache FOP exists.
+  The one in the README of 0.1.3 was measured with that version, and the figures
+  before it had no basis.
 
 ## If you come from Apache FOP
 
