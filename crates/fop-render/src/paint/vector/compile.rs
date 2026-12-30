@@ -34,6 +34,8 @@ pub(super) struct Compiler<'a> {
     pub conversion: &'a Conversion,
     pub fonts: &'a Fonts<'a>,
     pub faces: HashMap<FontKey, Option<Arc<LoadedFace>>>,
+    /// The fonts for symbols that the one in `faces` does not have
+    pub symbols: HashMap<char, Option<Arc<LoadedFace>>>,
     /// Whether letters have to become shapes
     pub needs_outlines: bool,
     pub written: String,
@@ -249,6 +251,7 @@ pub(super) fn scene(
         conversion,
         fonts: &fonts,
         faces: HashMap::new(),
+        symbols: HashMap::new(),
         needs_outlines: false,
         written: String::new(),
         images: &images,

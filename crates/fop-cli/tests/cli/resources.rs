@@ -1,6 +1,7 @@
 //! Fonts, files that the document names, limits, and what is said about them.
 
 use crate::common::*;
+use crate::support::build_font::FontBuilder;
 use crate::support::{bmp, latin_font, picture_document};
 
 /// How often a text is in another
@@ -154,6 +155,26 @@ fn no_font_of_the_system_is_used_against_the_wish_of_the_user() {
     assert!(found.stderr.contains(expected), "{}", found.stderr);
     dir.fop(&[&none[..], &["--font-file", "own.ttf"]].concat())
         .expect_code(0);
+
+    // A symbol of the standard fonts comes from any font that has it.
+    let symbol = '\u{25CF}';
+    let font = FontBuilder::new("Dot").chars(&format!("abc{symbol}"), 700);
+    dir.write("dot.ttf", font.build());
+    let dot = String::from_utf8(dir.read("input.fo")).expect("test: text");
+    let start = dot.find("<fo:flow").expect("test: a flow");
+    let flow = format!(
+        "<fo:flow flow-name='xsl-region-body'><fo:block>{symbol}<fo:instream-foreign-object>\
+         <svg xmlns='http://www.w3.org/2000/svg' width='90' height='30'><text y='20' \
+         stroke='red'>{symbol}</text></svg></fo:instream-foreign-object></fo:block></fo:flow>\
+         </fo:page-sequence></fo:root>"
+    );
+    dir.write("dot.fo", format!("{}{flow}", &dot[..start]));
+    let args = ["-q", "dot.fo", "dot.png", "--no-system-fonts"];
+    let found = dir.fop(&args).expect_code(1);
+    let expected = "the font ZapfDingbats has to be drawn";
+    assert!(found.stderr.contains(expected), "{}", found.stderr);
+    let found = dir.fop(&[&args[..], &["--font-file", "dot.ttf"]].concat());
+    assert_eq!(found.expect_code(0).stderr, "");
 
     let found = run("o.pdf", &["--no-system-fonts", "--render-verify"]).expect_code(0);
     assert!(
