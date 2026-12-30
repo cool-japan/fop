@@ -27,12 +27,15 @@ fn read(path: impl AsRef<Path>) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-/// Entries of a directory, sorted.
+/// Entries of a directory, sorted, without hidden ones: macOS puts a file `.DS_Store` into every
+/// directory that is looked at in the Finder.
 fn entries(directory: impl AsRef<Path>) -> Vec<PathBuf> {
     let directory = root().join(directory);
     let mut paths: Vec<PathBuf> = std::fs::read_dir(&directory)
         .unwrap_or_else(|e| panic!("{}: {e}", directory.display()))
-        .map(|entry| entry.expect("test: directory entry").path())
+        .map(|entry| entry.expect("test: directory entry"))
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        .map(|entry| entry.path())
         .collect();
     paths.sort();
     paths
