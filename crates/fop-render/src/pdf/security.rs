@@ -15,7 +15,7 @@ use sha2::{Digest as _, Sha256};
 use crate::pdf::document::object::{encode_pdf_doc, PdfDict, PdfValue};
 pub(super) use primitives::md5;
 use primitives::{
-    cbc_decrypt, cbc_encrypt, decrypt_padded, encrypt_padded, hash_revision_6, random, rc4, sha256,
+    cbc_decrypt, cbc_encrypt, decrypt_padded, encrypt_padded, hash_revision_6, random, rc4,
 };
 
 /// PDF encryption algorithm
@@ -701,12 +701,7 @@ pub(crate) fn generate_file_id(seed: &str) -> Vec<u8> {
     md5(&[seed.as_bytes()]).to_vec()
 }
 
-/// A file identifier from the content of a file
-pub(crate) fn digest_file_id(parts: &[&[u8]]) -> Vec<u8> {
-    sha256(parts)[..16].to_vec()
-}
-
-/// The same as [`digest_file_id`] for content that is not kept
+/// A file identifier from the content of a file, which is not kept
 #[derive(Debug, Default)]
 pub(crate) struct ContentDigest(Sha256);
 

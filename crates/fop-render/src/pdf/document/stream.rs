@@ -133,21 +133,13 @@ impl PageParts {
 }
 
 impl<W: Write> DocumentStream<W> {
-    /// Starts a file with the settings and the metadata of `document`. `seed` gives bytes
-    /// that depend on the content.
-    pub fn new(
-        mut document: PdfDocument,
-        output: W,
-        seed: impl FnOnce() -> Vec<u8>,
-    ) -> Result<Self> {
+    /// Starts a file with the settings and the metadata of `document`.
+    pub fn new(mut document: PdfDocument, output: W) -> Result<Self> {
         if document.compliance.requires_pdfua() {
             document.viewer.show_title();
         }
         let (packet, metadata) = document.prepare()?;
-        // The key of RC4 is made of the passwords and the identifier. It must not be the same
-        // for another document, or both could be read by comparing them.
-        let content = || Ok([format!("{metadata:?}").into_bytes(), seed()].concat());
-        let (encryption, file_id) = document.encryption_and_id(content)?;
+        let (encryption, file_id) = document.encryption_and_id()?;
         let algorithm = encryption.as_ref().map(|encryption| encryption.algorithm);
         let of_encryption = algorithm.map(|algorithm| algorithm.required_version());
         let asked = document.asked_version()?;

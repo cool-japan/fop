@@ -43,8 +43,7 @@ impl ByHand {
         let mut document = self.document.clone();
         let images = std::mem::take(&mut document.images);
         let opacities = std::mem::take(&mut document.opacities);
-        let contents = || self.pages.iter().flat_map(|page| page.content.clone());
-        let mut stream = DocumentStream::new(document, Vec::new(), || contents().collect())?;
+        let mut stream = DocumentStream::new(document, Vec::new())?;
         for image in images {
             stream.image(image)?;
         }

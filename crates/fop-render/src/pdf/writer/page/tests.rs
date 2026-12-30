@@ -1,6 +1,5 @@
 //! Files that are written page by page, from pages made by hand
 
-use super::seed;
 use crate::pdf::{
     PdfCompliance, PdfDocument, PdfPermissions, PdfRenderer, PdfSecurity, PdfValidator,
     ValidationResult,
@@ -442,15 +441,4 @@ fn lines_have_their_own_opacity() {
     let top: f64 = numbers[0].parse().expect("test: a number");
     assert!(top < 80.0 && numbers[1] == "6", "{line}");
     assert!(!content.contains(" gs"), "{content}");
-}
-
-/// The key of an encrypted file that has to be the same each time depends on this.
-#[test]
-fn documents_have_seeds_of_their_own() {
-    let seeds = ["red", "red", "blue"].map(|color| {
-        let sheet = Sheet::new(&[("a", &format!(r#"color="{color}""#))]);
-        seed(&sheet.fo)
-    });
-    assert_eq!(seeds[0], seeds[1]);
-    assert_ne!(seeds[0], seeds[2]);
 }

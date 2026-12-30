@@ -20,7 +20,6 @@ use crate::pdf::document::{
     LinkDestination, Mark, ObjectRef, PageParts, PdfDocument, WindowUse,
 };
 use crate::pdf::image::{ImageUse, ImageXObject};
-use crate::pdf::security::ContentDigest;
 use fop_context::{Context, Event, EventId, Severity};
 use fop_core::FoTree;
 use fop_fonts::ShapedLine;
@@ -138,7 +137,7 @@ impl<'a, W: Write> PdfPageSink<'a, W> {
             walker: PageWalker::new(fo, conversion),
             fo,
             resources: Resources {
-                stream: DocumentStream::new(settings, output, || seed(fo))?,
+                stream: DocumentStream::new(settings, output)?,
                 fonts: TextFonts::default(),
                 images: DocumentImages::of(conversion),
                 context: conversion.context().clone(),
@@ -379,15 +378,6 @@ impl<W: Write> PageSink for PdfPageSink<'_, W> {
         self.pending.insert(page, pending);
         Ok(())
     }
-}
-
-/// Bytes that depend on the document, although no page of it is known yet
-fn seed(fo: &FoTree) -> Vec<u8> {
-    let mut digest = ContentDigest::default();
-    for (_, node) in fo.iter() {
-        digest.update(format!("{node:?}").as_bytes());
-    }
-    digest.file_id()
 }
 
 /// Writes the operators for a page. In them, y grows upwards from the bottom.

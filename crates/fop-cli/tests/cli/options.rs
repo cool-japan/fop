@@ -80,12 +80,34 @@ struct Outcome {
     files: BTreeMap<String, Vec<u8>>,
 }
 
+/// The file, or what is the same each time in one that is encrypted: the version, and the
+/// algorithm and the permissions in the encryption dictionary (ISO 32000-1, tables 20 and 21)
+fn not_random(file: Vec<u8>) -> Vec<u8> {
+    let position = |bytes: &[u8], text: &str| {
+        let mut windows = bytes.windows(text.len());
+        windows.position(|window| window == text.as_bytes())
+    };
+    let Some(start) = position(&file, "/Filter /Standard") else {
+        return file;
+    };
+    let end = position(&file[start..], "endobj").expect("test: the end of the dictionary");
+    let entries = file[start..start + end].split(|byte| *byte == b'\n');
+    let fixed = entries.filter(|entry| {
+        let names = [&b"/V "[..], b"/R ", b"/P "];
+        names.iter().any(|name| entry.starts_with(name))
+    });
+    let version = file.split(|byte| *byte == b'\n').take(1);
+    let fixed: Vec<&[u8]> = version.chain(fixed).collect();
+    assert_eq!(fixed.len(), 4, "the version and three entries");
+    fixed.join(&b'\n')
+}
+
 fn outcome(dir: &Dir, args: &[&str], old: &[String]) -> Outcome {
     let run = dir.fop(args);
     let mut files = BTreeMap::new();
     for name in dir.files() {
         if !old.contains(&name) {
-            files.insert(name.clone(), dir.read(&name));
+            files.insert(name.clone(), not_random(dir.read(&name)));
             std::fs::remove_file(dir.path(&name)).expect("test: remove");
         }
     }
@@ -253,7 +275,6 @@ fn every_option_has_an_effect() {
             &["input.fo", "o.pdf", N, "--no-compress"],
             &[],
         ),
-        // Without a user password there is no random number in the file.
         added("--owner-password", &pdf, &["secret"]),
         added("--user-password", &pdf, &["secret"]),
         (

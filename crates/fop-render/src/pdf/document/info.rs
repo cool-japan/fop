@@ -241,11 +241,6 @@ impl PdfDate {
     }
 }
 
-/// Whether `SOURCE_DATE_EPOCH` asks for output that can be reproduced
-pub(crate) fn reproducible() -> bool {
-    std::env::var_os("SOURCE_DATE_EPOCH").is_some()
-}
-
 /// The properties that `/Info` and the XMP packet have in common
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Metadata {

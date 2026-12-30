@@ -249,8 +249,8 @@ computer (`other.pdf#page=3`).
 
 A PDF contains the time of the conversion. The environment variable
 `SOURCE_DATE_EPOCH` (seconds since 1970) sets it, so that the same document gives
-the same file, byte for byte. AES encryption uses random numbers, so files encrypted
-with it always differ.
+the same file, byte for byte. Encryption uses random numbers, so encrypted files always
+differ.
 
 ### Encryption
 

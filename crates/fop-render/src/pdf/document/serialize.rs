@@ -4,7 +4,7 @@ use fop_types::{FopError, Length, Result};
 use std::io::Write;
 
 use super::attachment::WrittenFile;
-use super::info::{is_language_tag, reproducible, Metadata};
+use super::info::{is_language_tag, Metadata};
 use super::labels::PageLabels;
 use super::links::external_action;
 use super::names;
@@ -16,7 +16,7 @@ use super::types::{LinkAnnotation, LinkDestination, PdfDocument, Targets};
 use super::xmp::{self, Packet};
 use crate::pdf::compliance::srgb_icc_profile;
 use crate::pdf::font::FontObjects;
-use crate::pdf::security::{digest_file_id, random_file_id, EncryptionAlgorithm, EncryptionDict};
+use crate::pdf::security::{random_file_id, EncryptionDict};
 
 /// What the pages need, found out before anything is written
 pub(super) struct Prepared {
@@ -71,26 +71,16 @@ impl PdfDocument {
     }
 
     /// The encryption, and the file identifier unless it can be made at the end of the
-    /// file. `content` gives bytes that depend on the content, for reproducible files.
-    pub(super) fn encryption_and_id(
-        &self,
-        content: impl FnOnce() -> Result<Vec<u8>>,
-    ) -> Result<(Option<EncryptionDict>, Option<Vec<u8>>)> {
+    /// file.
+    ///
+    /// The identifier of an encrypted file is always random: with the passwords it makes the
+    /// key of RC4, and two files with one key can be read by comparing them. What the content
+    /// is, with its pictures and fonts, is not known yet at the beginning of the file.
+    pub(super) fn encryption_and_id(&self) -> Result<(Option<EncryptionDict>, Option<Vec<u8>>)> {
         Ok(match (&self.security, &self.encryption) {
             (Some(security), _) => {
                 let file_id = match &self.file_id {
                     Some(file_id) => file_id.clone(),
-                    None if reproducible() && security.algorithm == EncryptionAlgorithm::Rc4128 => {
-                        // The passwords keep the public identifier from confirming a
-                        // guess of the content.
-                        digest_file_id(&[
-                            security.owner_password.as_bytes(),
-                            b"\0",
-                            security.user_password.as_bytes(),
-                            b"\0",
-                            &content()?,
-                        ])
-                    }
                     None => random_file_id()?,
                 };
                 (

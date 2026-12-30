@@ -347,7 +347,7 @@ SOURCE_DATE_EPOCH=0 fop -q input.fo first.pdf && SOURCE_DATE_EPOCH=0 fop -q inpu
 cmp first.pdf second.pdf
 ```
 
-The number of `--jobs` changes nothing. Files that are encrypted with AES always differ.
+The number of `--jobs` changes nothing. Encrypted files always differ: their keys are random.
 
 ### Exit codes, messages and signals
 

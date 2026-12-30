@@ -293,9 +293,9 @@ fn encryption() {
         for text in ["Hello", "Chapter Two", "Hidden", "(de)", "xmpmeta"] {
             assert!(!contains(&a, text), "{algorithm}: {text}");
         }
-        // AES needs a new initialisation vector for each string (ISO 32000-1, 7.6.2).
-        // RC4 has none, so the same document at the same time gives the same file.
-        assert_eq!(a == b, algorithm == "rc4");
+        // AES needs a new initialisation vector for each string (ISO 32000-1, 7.6.2), and RC4
+        // a new file ID, even with SOURCE_DATE_EPOCH.
+        assert_ne!(a, b, "{algorithm}");
     }
     // The file ID is part of the key. RC4 with one key for two documents
     // reveals both of them (ISO 32000-1 §7.6.2, algorithm 1).
@@ -311,6 +311,20 @@ fn encryption() {
     };
     let hullo = ONE_PAGE.replace("Hello from page one", "Hullo from page one");
     assert_ne!(rc4("c.pdf", ONE_PAGE.to_string()), rc4("d.pdf", hullo));
+
+    // The documents are the same here, but not the pictures that they name.
+    let image = r#"<fo:external-graphic src="picture.svg"/>"#;
+    let shows_picture = ONE_PAGE.replace("Hello from page one", image);
+    let with_picture = |name: &str, color: &str| {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9">"#;
+        let rect = format!(r#"<rect width="9" height="9" fill="{color}"/></svg>"#);
+        dir.write("picture.svg", format!("{svg}{rect}"));
+        rc4(name, shows_picture.clone())
+    };
+    assert_ne!(
+        with_picture("e.pdf", "#ff0000"),
+        with_picture("f.pdf", "#00ff00")
+    );
 
     // As in Apache FOP, `-u` may stand alone, but that protects nothing
     dir.fop(&["-q", "input.fo", "c.pdf", "-o", "own", "-u"])
