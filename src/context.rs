@@ -145,6 +145,9 @@ impl Context {
 
     /// Sets whether to use the fonts that are installed, which is not so by default. If the
     /// configuration file has a section for fonts, it has to ask for them too.
+    ///
+    /// Without them no font of the system is used for anything. PNG and JPEG draw all text, so
+    /// they need a font that was added, and fail with [`Error::FONT_MISSING`] otherwise.
     #[cfg(feature = "system-fonts")]
     #[must_use]
     pub fn with_system_fonts(self, enabled: bool) -> Self {
@@ -191,6 +194,13 @@ impl Context {
     /// forgets [`Self::with_resolver`]. The document, the stylesheet, fonts and catalogs that
     /// the caller names are always read.
     ///
+    /// An external entity of an XML document that the policy does not allow is an error with
+    /// the code [`Error::EXTERNAL_ENTITY`]. [`AccessPolicy::any_local_file`] does not allow
+    /// them, because the document could then bring any file into the output;
+    /// [`AccessPolicy::allow_kind`] with
+    /// [`InputEntity`](fop_resources::ResourceKind::InputEntity) does, and so does
+    /// [`AccessPolicy::below`] in its directories.
+    ///
     /// # Errors
     ///
     /// [`ErrorKind::Io`](crate::ErrorKind::Io) if a directory of the policy does not exist
@@ -228,7 +238,8 @@ impl Context {
     }
 
     /// Adds an XML catalog for the files that stylesheets and XML documents name. The
-    /// catalog itself is always read; the access policy is for the files that it leads to.
+    /// catalog itself is always read; the access policy is for the files that it leads to, which
+    /// count as named by the caller, also if they are external entities of the document.
     #[cfg(feature = "xslt")]
     #[must_use]
     pub fn with_catalog(mut self, path: impl Into<PathBuf>) -> Self {

@@ -25,6 +25,25 @@ pub enum XsltError {
         /// What is wrong
         message: String,
     },
+    /// The XML document or the main stylesheet has an external entity, and nothing allows
+    /// it to read the file.
+    #[error(
+        "{}: the external entity &{entity}; ({system_id}) is not read; an XML document can \
+         bring in only files that the access policy allows or an XML catalog leads to",
+        at(.file, .location)
+    )]
+    EntityRefused {
+        /// The document
+        file: String,
+        /// Whether it is the stylesheet, and not the XML document
+        is_stylesheet: bool,
+        /// The place of the reference in it, or unknown
+        location: Location,
+        /// The name of the entity
+        entity: String,
+        /// The file, as the document names it
+        system_id: String,
+    },
     /// The stylesheet has an error, which is found before the transformation or in it.
     #[error("{}: {code}: {message}", at(.file, .location))]
     Stylesheet {

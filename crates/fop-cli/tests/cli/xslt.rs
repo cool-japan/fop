@@ -182,6 +182,7 @@ fn files_outside_the_allowed_directories_are_refused() {
     }
     for name in names {
         // This shows that the name is right.
+        // Without the option, what the stylesheet names is read.
         run("in/data.xml", name, &[]).expect_code(0);
         assert!(contains(&dir.read("o.fo"), "TOPSECRET"), "{name}");
         dir.write("o.fo", "old");
@@ -191,10 +192,195 @@ fn files_outside_the_allowed_directories_are_refused() {
         assert!(!refused.stderr.contains("TOPSECRET"));
         assert_eq!(dir.read("o.fo"), b"old", "{name}");
     }
-    let refused = run("in/entity.xml", "plain", &allow);
-    assert!(!refused.stderr.contains("TOPSECRET"));
-    assert!(refused.code == Some(1) || !contains(&dir.read("o.fo"), "TOPSECRET"));
-    assert!(refused.stderr.contains("access"), "{}", refused.stderr);
+    // What the document names is not read without the option either (a decision of the owner
+    // for 0.2.0; before, this was so only with `--allow`).
+    dir.write("o.fo", "old");
+    for allow in [&[][..], &allow] {
+        let refused = run("in/entity.xml", "plain", allow)
+            .expect_code(1)
+            .expect_stderr(
+                "in/entity.xml:1:53: the external entity &e; (../secret.xml) is not read",
+            )
+            .expect_stderr("name the file or a directory above it with --allow");
+        assert!(!refused.stderr.contains("TOPSECRET"));
+        assert_eq!(dir.read("o.fo"), b"old");
+    }
+    run("in/entity.xml", "plain", &["--allow", "."]).expect_code(0);
+    assert!(contains(&dir.read("o.fo"), "TOPSECRET"));
+}
+
+/// A document in several files, as DocBook books are: it is whole or not there.
+#[test]
+fn entities_of_the_document_need_a_permission() {
+    let dir = Dir::new();
+    std::fs::create_dir(dir.path("chapters")).expect("test: directory");
+    dir.write("chapters/one.xml", "<chapter>First</chapter>");
+    dir.write(
+        "chapters/two.ent",
+        "<!ENTITY two '<chapter>Second</chapter>'>",
+    );
+    dir.write("book.dtd", "<!ENTITY by 'Nobody'>");
+    dir.write("s.xsl", stylesheet("<xsl:value-of select='.'/>"));
+    dir.write(
+        "catalog.xml",
+        "<catalog xmlns='urn:oasis:names:tc:entity:xmlns:xml:catalog'>\
+         <public publicId='-//X//DTD Book//EN' uri='book.dtd'/>\
+         <system systemId='urn:one' uri='chapters/one.xml'/>\
+         <rewriteSystem systemIdStartString='urn:parts/' rewritePrefix='chapters/'/></catalog>",
+    );
+    let run = |document: &str, args: &[&str]| {
+        dir.write("book.xml", document);
+        let input = ["-q", "-xml", "book.xml", "-xsl", "s.xsl", "-txt", "-"];
+        dir.fop(&[&input, args].concat())
+    };
+    let hint = "--allow";
+
+    let one = "<!DOCTYPE book [<!ENTITY one SYSTEM 'chapters/one.xml'>]>\n<book>&one;</book>";
+    let refused = run(one, &[]).expect_code(1).expect_stderr(hint);
+    assert!(
+        (refused.stderr).contains("book.xml:2:7: the external entity &one; (chapters/one.xml)"),
+        "{}",
+        refused.stderr
+    );
+    assert_eq!(refused.stdout_text(), "");
+    for allowed in [".", "chapters", "chapters/one.xml"] {
+        // The stylesheet itself needs no permission.
+        let whole = run(one, &["--allow", allowed]).expect_code(0);
+        assert!(whole.stdout_text().contains("First"), "{allowed}");
+    }
+    run(one, &["--allow", "s.xsl"]).expect_code(1);
+
+    // The document type definition only: a warning, and no error
+    let public =
+        "<!DOCTYPE book PUBLIC '-//X//DTD Book//EN' 'http://example.org/b.dtd'>\n<book>By BY</book>";
+    let plain = public.replace("BY", "me");
+    let output = run(&plain, &[]).expect_code(0);
+    let output = output
+        .expect_stderr("b.dtd is left out")
+        .expect_stderr("[xslt.dtd-not-read]");
+    assert!(output.stdout_text().contains("By me"));
+    // but its entities are text, which is not left out
+    let entity = public.replace("BY", "&by;");
+    run(&entity, &[])
+        .expect_code(1)
+        .expect_stderr("book.xml:2:10: the general entity `by`");
+    let output = run(&entity, &["--catalog=catalog.xml"]).expect_code(0);
+    assert_eq!(output.stderr, "");
+    assert!(output.stdout_text().contains("By Nobody"));
+    let local = entity.replace("http://example.org/b.dtd", "book.dtd");
+    let output = run(&local, &["--allow", "."]).expect_code(0);
+    assert!(output.stdout_text().contains("By Nobody"));
+
+    // A parameter entity is a part of the definition.
+    let two = "<!DOCTYPE book [<!ENTITY % p SYSTEM 'chapters/two.ent'>%p;]>\n<book>&two;</book>";
+    run(two, &[])
+        .expect_code(1)
+        .expect_stderr("two.ent is left out")
+        .expect_stderr("`two`");
+    let output = run(two, &["--allow", "."]).expect_code(0);
+    assert!(output.stdout_text().contains("Second"));
+
+    // The catalog is the permission for the files that it leads to, within those of `--allow`,
+    // but not for others by a way out of its directory.
+    let mapped = "<!DOCTYPE book [<!ENTITY one SYSTEM 'urn:one'>]><book>&one;</book>";
+    run(mapped, &[]).expect_code(1);
+    let output = run(mapped, &["--catalog=catalog.xml"]).expect_code(0);
+    assert!(output.stdout_text().contains("First"));
+    run(mapped, &["--catalog=catalog.xml", "--allow", "s.xsl"]).expect_code(1);
+    dir.write("secret.txt", "TOPSECRET");
+    for way in [
+        "../secret.txt",
+        "%2e%2e/secret.txt",
+        "%2E./secret.txt",
+        "..%2fsecret.txt",
+    ] {
+        let document =
+            format!("<!DOCTYPE book [<!ENTITY s SYSTEM 'urn:parts/{way}'>]><book>&s;</book>");
+        let found = run(&document, &["--catalog=catalog.xml"]).expect_code(1);
+        assert!(!found.stderr.contains("TOPSECRET"), "{way}");
+    }
+    // Entities inside of the document need nothing.
+    let inner = "<!DOCTYPE book [<!ENTITY i '<b>inside</b>'>]><book>&i;</book>";
+    let output = run(inner, &[]).expect_code(0);
+    assert_eq!(output.stderr, "");
+    assert!(output.stdout_text().contains("inside"));
+}
+
+/// Where a stylesheet parses text of the document, that names no files either.
+#[test]
+fn a_document_in_the_document_reads_no_file() {
+    let dir = Dir::new();
+    dir.write("secret.txt", "TOPSECRET");
+    let doctype = |file: &str| format!("<!DOCTYPE d [<!ENTITY e SYSTEM '{file}'>]><d>&e;</d>");
+    let absolute = format!("file://{}", dir.path("secret.txt").display());
+    let sheet = |expression: &str| {
+        stylesheet(&format!("<xsl:value-of select=\"{expression}\"/>")).replacen("1.0", "3.0", 1)
+    };
+    dir.write("parse.xsl", sheet("parse-xml(string(.))"));
+    dir.write("load.xsl", sheet("document(string(.))"));
+    // An imported stylesheet has a base of its own.
+    dir.write(
+        "import.xsl",
+        format!(
+            "<xsl:stylesheet version='3.0' {XSL}><xsl:import href='parse.xsl'/></xsl:stylesheet>"
+        ),
+    );
+    let data = format!(
+        "data:text/xml,{}",
+        doctype(&absolute)
+            .replace('<', "%3C")
+            .replace('>', "%3E")
+            .replace(' ', "%20")
+    );
+    for (sheet, text) in [
+        ("parse.xsl", doctype("secret.txt")),
+        ("import.xsl", doctype("secret.txt")),
+        ("load.xsl", data),
+    ] {
+        dir.write("d.xml", format!("<d><![CDATA[{text}]]></d>"));
+        let found = dir
+            .fop(&["-xml", "d.xml", "-xsl", sheet, "-txt", "o.txt"])
+            .expect_code(1);
+        assert!(
+            !found.stderr.contains("TOPSECRET"),
+            "{sheet}: {}",
+            found.stderr
+        );
+        assert!(found.stderr.contains("&e;"), "{sheet}: {}", found.stderr);
+    }
+    // Internal entities work.
+    let text = "<!DOCTYPE d [<!ENTITY e 'inside'>]><d>&e;</d>";
+    dir.write("d.xml", format!("<d><![CDATA[{text}]]></d>"));
+    let found = dir.fop(&["-q", "-xml", "d.xml", "-xsl", "parse.xsl", "-txt", "-"]);
+    assert!(found.expect_code(0).stdout_text().contains("inside"));
+}
+
+/// Nothing includes the files, and the warning says so before somebody misses them.
+#[test]
+fn xinclude_is_reported() {
+    let dir = Dir::new();
+    dir.write("a.xml", "<chapter>First</chapter>");
+    dir.write("s.xsl", stylesheet("<xsl:value-of select='.'/>"));
+    let document = |parts: &str| {
+        format!("<book xmlns:xi='http://www.w3.org/2001/XInclude'>\nBook{parts}</book>")
+    };
+    let args = ["-q", "-xml", "book.xml", "-xsl", "s.xsl", "-txt", "-"];
+    dir.write("book.xml", document("<xi:include href='a.xml'/>"));
+    let found = dir.fop(&args).expect_code(0);
+    let expected = "line 2, column 5: XInclude is not supported: the stylesheet gets the document \
+                    without a.xml";
+    assert!(found.stderr.contains(expected), "{}", found.stderr);
+    dir.write(
+        "book.xml",
+        document("<xi:include href='a.xml'/><xi:include href='b.xml'/>"),
+    );
+    dir.fop(&args)
+        .expect_code(0)
+        .expect_stderr("without a.xml and 1 more");
+    let strict = ["--severity", "xslt.xinclude-not-read=fatal"];
+    dir.fop(&[&args[..], &strict].concat()).expect_code(1);
+    dir.write("book.xml", document(""));
+    assert_eq!(dir.fop(&args).expect_code(0).stderr, "");
 }
 
 #[test]

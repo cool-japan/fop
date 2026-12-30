@@ -26,8 +26,14 @@ pub enum ResourceKind {
     Font,
     /// An XSLT stylesheet, or a part of it
     Stylesheet,
-    /// An external entity or document type of an XML document
+    /// A file that a stylesheet reads with `document()` and the like, an external entity or
+    /// document type of a stylesheet, or one that an XML catalog leads to
     Entity,
+    /// An external entity or document type that the XML document for a stylesheet names
+    /// itself. Whoever writes the document chooses the file, and its text gets into the
+    /// output, so [`AccessPolicy::any_local_file`](crate::AccessPolicy::any_local_file)
+    /// does not allow this kind.
+    InputEntity,
     /// Hyphenation patterns
     Hyphenation,
     /// An ICC profile

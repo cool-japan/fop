@@ -587,6 +587,44 @@ fn stylesheets() {
     assert_eq!(error.place, Some((8, 1)));
 }
 
+/// What the XML document names itself has to be a resource, and the error says so.
+#[cfg(feature = "xslt")]
+#[test]
+fn external_entities() {
+    let flow = document("<fo:block><xsl:value-of select='.'/></fo:block>");
+    let flow = flow.split_once("?>").expect("test: declaration").1;
+    let sheet = format!(
+        "<xsl:stylesheet version='1.0' xmlns:xsl='http://www.w3.org/1999/XSL/Transform' \
+         xmlns:fo='http://www.w3.org/1999/XSL/Format'><xsl:template match='/'>{flow}\
+         </xsl:template></xsl:stylesheet>"
+    );
+    let options = json!({"stylesheet": sheet, "format": "text"});
+    let mut processor = FopProcessor::new();
+    let entity = "<!DOCTYPE a [<!ENTITY e SYSTEM 'part.txt'>]>\n<a>&e;</a>";
+    let error = try_convert(&mut processor, entity, options.clone()).0;
+    let error = error.expect_err("test: not added");
+    for text in [
+        "2:4: the external general entity `&e;`",
+        "addResource has to add it first",
+    ] {
+        assert!(error.contains(text), "{error}");
+    }
+    let doctype = "<!DOCTYPE a PUBLIC '-//X//EN' 'a.dtd'><a>text</a>";
+    let (output, events) = convert(&mut processor, doctype, options.clone());
+    assert!(contains(&output, "text"));
+    assert_eq!(ids(&events), ["xslt.dtd-not-read"]);
+    let message = events[0]["message"].to_string();
+    assert!(
+        message.contains("addResource has to add it first"),
+        "{message}"
+    );
+
+    let added = processor.add_resource_bytes("part.txt", b"a part");
+    added.expect("test: resource");
+    let (output, _) = convert(&mut processor, entity, options);
+    assert!(contains(&output, "a part"));
+}
+
 /// There are no fonts of the system here. What needs one names the method that adds it.
 #[cfg(feature = "raster")]
 #[test]

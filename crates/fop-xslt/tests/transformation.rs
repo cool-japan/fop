@@ -5,12 +5,12 @@ use fop_context::{
 };
 use fop_core::{FoNodeData, FoTree};
 use fop_resources::{
-    AccessPolicy, MemoryResolver, PolicyResolver, ResourceData, ResourceError, ResourceRequest,
-    ResourceResolver, Uri,
+    AccessPolicy, MemoryResolver, PolicyResolver, ResourceData, ResourceError, ResourceKind,
+    ResourceRequest, ResourceResolver, Uri,
 };
 use fop_types::Location;
 use fop_xslt::{Catalogs, FoResult, Source, Transformation, XsltError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const BASE: &str = "file:///job/styles/main.xsl";
@@ -455,6 +455,7 @@ fn nothing_outside_the_allowed_directories_can_be_read() {
         assert!(
             outcome.contains("access is not allowed")
                 || outcome.contains("was refused")
+                || outcome.contains("the external entity &")
                 || outcome.contains("FODC0002"),
             "{outcome}"
         );
@@ -527,6 +528,39 @@ fn encodings_and_document_types_are_respected() {
     let run = Run::with(Arc::new(resolver), &content, document);
     assert_eq!(run.text(), "\u{e9} Hello world usual");
     assert_eq!(run.events, []);
+
+    // A resolver sees what the document names itself, and what the stylesheet names.
+    struct Kinds(Mutex<Vec<(String, ResourceKind)>>);
+    impl ResourceResolver for Kinds {
+        fn resolve(&self, request: &ResourceRequest<'_>) -> Result<ResourceData, ResourceError> {
+            let uri = request.uri.as_str().to_string();
+            let mut asked = self.0.lock().expect("test: lock");
+            asked.push((uri, request.kind));
+            Ok(ResourceData {
+                bytes: b"<!ENTITY greeting 'x'>".as_slice().into(),
+                media_type: None,
+            })
+        }
+    }
+    let kinds = Arc::new(Kinds(Mutex::default()));
+    let own = block("<xsl:value-of select=\"unparsed-text('latin.xml')\"/>");
+    let run = Run::with(
+        Arc::clone(&kinds) as _,
+        &own,
+        &document.replace("&end;", ""),
+    );
+    run.result();
+    let asked = std::mem::take(&mut *kinds.0.lock().expect("test: lock"));
+    assert_eq!(
+        asked,
+        [
+            ("file:///job/doc.dtd".to_string(), ResourceKind::InputEntity),
+            (
+                "file:///job/styles/latin.xml".to_string(),
+                ResourceKind::Entity
+            ),
+        ]
+    );
 
     // Without the document type, only its declarations are missing.
     let content = block("<xsl:value-of select=\"a, 'no', a/@kind\"/>");

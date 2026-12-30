@@ -7,7 +7,10 @@
 //! Stylesheets are XSLT 1.0, with the essentials of 2.0 and 3.0. What a stylesheet
 //! reads with `xsl:import`, `xsl:include`, `document()` and the like goes through the
 //! [`ResourceResolver`](fop_resources::ResourceResolver) of the job, so its access
-//! policy holds; nothing else is read, no process is started, and nothing is written.
+//! policy holds. So does what the XML document brings in as external entities, with the
+//! kind [`InputEntity`](fop_resources::ResourceKind::InputEntity): one that is not read is an
+//! [error](XsltError::EntityRefused), except for a document type definition, which is left out
+//! with an event. Nothing else is read, no process is started, and nothing is written.
 //! The limits, the deadline and the cancellation of the
 //! [`Context`](fop_context::Context) hold too, and messages of the stylesheet are
 //! [events].

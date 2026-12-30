@@ -552,6 +552,7 @@ impl ResourceResolver for PythonResolver {
             ResourceKind::Font => "font",
             ResourceKind::Stylesheet => "stylesheet",
             ResourceKind::Entity => "entity",
+            ResourceKind::InputEntity => "input-entity",
             ResourceKind::Hyphenation => "hyphenation",
             ResourceKind::ColorProfile => "color-profile",
             ResourceKind::EmbeddedFile => "embedded-file",

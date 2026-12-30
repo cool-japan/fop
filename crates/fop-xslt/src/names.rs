@@ -1,4 +1,30 @@
-//! Short names of files for messages
+//! Short names of files for messages, and the two forms of their URIs
+
+use std::borrow::Cow;
+
+const WITHOUT_HOST: &str = "file:///";
+const WITH_HOST: &str = "file://localhost/";
+
+/// The same `file:` URI with the name of the host, for the static base URI of stylesheets
+///
+/// `parse-xml()` reads the external entities in its argument itself, from the directory of
+/// that URI: it asks neither the resolver nor the access policy, and the argument can be from
+/// the XML document. It does not do so if the URI has a host, whichever it is, and `localhost`
+/// means the same file.
+pub(crate) fn with_host(uri: &str) -> String {
+    match uri.strip_prefix(WITHOUT_HOST) {
+        Some(path) => format!("{WITH_HOST}{path}"),
+        None => uri.to_string(),
+    }
+}
+
+/// The URI for everything else than [`with_host`]
+pub(crate) fn without_host(uri: &str) -> Cow<'_, str> {
+    match uri.strip_prefix(WITH_HOST) {
+        Some(path) => format!("{WITHOUT_HOST}{path}").into(),
+        None => uri.into(),
+    }
+}
 
 /// Names files as they are seen from the directory of the main stylesheet. Messages
 /// are to contain no absolute paths.
@@ -33,6 +59,7 @@ impl Names {
     /// The name for messages: that which the caller uses, the path below the directory
     /// of such a file, or the last part of the URI.
     pub(crate) fn of(&self, uri: &str) -> String {
+        let uri = &*without_host(uri);
         if let Some((name, _)) = self.given.iter().find(|(_, given)| given == uri) {
             return name.clone();
         }
@@ -52,7 +79,7 @@ impl Names {
 
     /// A message of the XSLT processor, which contains URIs, with short names
     pub(crate) fn shorten(&self, message: &str) -> String {
-        let mut message = message.to_string();
+        let mut message = message.replace(WITH_HOST, WITHOUT_HOST);
         for (name, uri) in &self.given {
             message = message.replace(uri, name);
         }

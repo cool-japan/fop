@@ -99,6 +99,13 @@ fn catalogs(files: &[PathBuf], job: &Job) -> Result<Catalogs> {
     Ok(catalogs)
 }
 
+fn of_source(is_stylesheet: bool) -> ErrorKind {
+    match is_stylesheet {
+        true => ErrorKind::Stylesheet,
+        false => ErrorKind::Document,
+    }
+}
+
 fn failure(error: XsltError, job: &Job, message: impl FnOnce() -> String) -> Error {
     // The causes are written one after the other, and the first says everything.
     let cause = Cause(error.to_string());
@@ -109,14 +116,18 @@ fn failure(error: XsltError, job: &Job, message: impl FnOnce() -> String) -> Err
             is_stylesheet,
             location,
             ..
-        } => {
-            let kind = if is_stylesheet {
-                ErrorKind::Stylesheet
-            } else {
-                ErrorKind::Document
-            };
-            (kind, Some(file), Some(location), None)
-        }
+        } => (of_source(is_stylesheet), Some(file), Some(location), None),
+        XsltError::EntityRefused {
+            file,
+            is_stylesheet,
+            location,
+            ..
+        } => (
+            of_source(is_stylesheet),
+            Some(file),
+            Some(location),
+            Some(Error::EXTERNAL_ENTITY.to_string()),
+        ),
         XsltError::Stylesheet {
             file,
             location,

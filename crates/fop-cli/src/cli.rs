@@ -280,7 +280,8 @@ pub struct Cli {
     #[arg(long = "font-dir", value_name = "DIR", action = ArgAction::Append)]
     pub font_dirs: Vec<PathBuf>,
 
-    /// Do not use the fonts of the system, so that the result is the same on every computer
+    /// Do not use the fonts of the system, so that the result is the same on every computer;
+    /// PNG and JPEG then need a font file for all text
     #[arg(long)]
     pub no_system_fonts: bool,
 
@@ -296,8 +297,9 @@ pub struct Cli {
     #[arg(long, value_name = "URI")]
     pub base_uri: Option<String>,
 
-    /// Let the document read only this file or what is below this directory
-    /// (can be repeated) [default: every file]
+    /// Let the document and the stylesheet read only this file or what is below this
+    /// directory (can be repeated) [default: every file, but no external entities of the
+    /// file of -xml: these always need --allow or --catalog]
     #[arg(long, value_name = "PATH", action = ArgAction::Append)]
     pub allow: Vec<PathBuf>,
 
