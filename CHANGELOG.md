@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.2] - Unreleased
 
+### Added
+
+- The `fop` command for macOS (arm64 and x86_64) and Linux (x86_64 and aarch64, static) is attached to each release on GitHub from now on, and to 0.2.1 afterwards. `brew install cool-japan/tap/fop` installs it without compiling.
+
 ## [0.2.1] - 2026-12-31
 
 ### Added

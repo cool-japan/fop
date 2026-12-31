@@ -65,7 +65,7 @@ every formatting object and property does.
 ## Command line
 
 ```bash
-cargo install fop-cli
+brew install cool-japan/tap/fop        # macOS and Linux; or: cargo install fop-cli
 
 fop input.fo output.pdf
 fop -fo input.fo -pdf output.pdf       # the syntax of Apache FOP
@@ -130,7 +130,7 @@ The programs in `examples/` run with `cargo run --example NAME`:
 
 The shell script [`oxixml-fop-dag.sh`](examples/oxixml-fop-dag.sh) shows the `fop` command
 at work with `oxixml`, the command of [OxiXML](https://github.com/cool-japan/oxixml)
-(`cargo install fop-cli oxixml-cli`): XML with XInclude, RELAX NG and Schematron, XSLT to
+(`brew install cool-japan/tap/oxixml`): XML with XInclude, RELAX NG and Schematron, XSLT to
 XSL-FO, a tagged PDF that is validated and rendered again, PDF/A-2b, PDF/UA-1, an encrypted
 PDF, PostScript, SVG and text. `oxixml` checks the XSL-FO and the SVG that `fop` wrote.
 Without arguments the script tests itself; `--keep-dir DIR` keeps the files.
@@ -175,8 +175,10 @@ cargo deny --workspace check                                  # dependency polic
 fuzz/run.sh                                                   # fuzz targets; needs a nightly toolchain
 ```
 
-There is no continuous integration; the two workflows in `.github` only build and publish
-the bindings, and that for Python tests its wheels first. No performance figures are given, because no comparison with
+There is no continuous integration; the workflows in `.github` only build and publish: the
+bindings, for Python with a test of the wheels, and the `fop` command for macOS and Linux, which
+goes to the [release page](https://github.com/cool-japan/fop/releases) and from there to
+Homebrew. No performance figures are given, because no comparison with
 Apache FOP has been made; [benches](benches/README.md) measures the crates
 themselves.
 

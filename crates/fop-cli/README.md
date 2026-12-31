@@ -14,8 +14,13 @@ yet is listed in [LIMITATIONS.md](../../docs/LIMITATIONS.md).
 ## Installation
 
 ```bash
-cargo install fop-cli
+brew install cool-japan/tap/fop   # macOS and Linux
+cargo install fop-cli             # everywhere, compiled on your computer
 ```
+
+Without the full name, `brew install fop` installs Apache FOP. Homebrew takes the program from the
+[release page](https://github.com/cool-japan/fop/releases), where you can download it yourself,
+too. The one for Linux is static: it runs on every distribution, whatever its C library is.
 
 ## Usage
 
