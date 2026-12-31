@@ -11,7 +11,10 @@ It is an independent implementation, compatible with the command line of
 [Apache FOP](https://xmlgraphics.apache.org/fop/). It is not a product of the
 Apache Software Foundation and does not produce the same output as Apache FOP.
 
-## Status of 0.2.0
+## Status of 0.2.1
+
+Version 0.2.1 of 31 December 2026 has the same functions as 0.2.0, an example that combines the
+`fop` command with `oxixml`, and version 0.2.1 of the `oxixml` crates.
 
 **Check the output before you use it for real documents.** An audit after version 0.1.2
 found that it could not typeset an ordinary business document correctly, although its
@@ -124,6 +127,13 @@ The programs in `examples/` run with `cargo run --example NAME`:
 | `streaming` | a PDF file that is written page by page |
 | `embedding` | one context for many documents, with limits, a timeout, events and pictures of the program |
 
+The shell script [`oxixml-fop-dag.sh`](examples/oxixml-fop-dag.sh) shows the `fop` command
+at work with `oxixml`, the command of [OxiXML](https://github.com/cool-japan/oxixml)
+(`cargo install fop-cli oxixml-cli`): XML with XInclude, RELAX NG and Schematron, XSLT to
+XSL-FO, a tagged PDF that is validated and rendered again, PDF/A-2b, PDF/UA-1, an encrypted
+PDF, PostScript, SVG and text. `oxixml` checks the XSL-FO and the SVG that `fop` wrote.
+Without arguments the script tests itself; `--keep-dir DIR` keeps the files.
+
 ## Python and WebAssembly
 
 [fop-python](crates/fop-python/README.md) (package `fop2` on PyPI) has all formats and
@@ -152,8 +162,8 @@ configuration file as bytes. They have the limits above.
 ## Development
 
 Rust 1.89 or later is required, because dependencies need it. The tests of version 0.2.0
-were run on Linux (x86-64) and macOS (Apple silicon); on Windows, only those of the Python
-package were. The newest 0.2.x is maintained, and older versions get no fixes.
+were run on Linux (x86-64) and macOS (Apple silicon), those of version 0.2.1 on Linux (ARM);
+on Windows, only those of the Python package were. The newest 0.2.x is maintained, and older versions get no fixes.
 [SECURITY.md](SECURITY.md) says how to report a weakness.
 
 ```bash
