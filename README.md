@@ -13,7 +13,8 @@ Apache Software Foundation and does not produce the same output as Apache FOP.
 
 ## Status of 0.2.1
 
-Version 0.2.1 is in development; the last release is 0.2.0 of 31 December 2026.
+Version 0.2.1 of 31 December 2026 has the same functions as 0.2.0, an example that combines the
+`fop` command with `oxixml`, and version 0.2.1 of the `oxixml` crates.
 
 **Check the output before you use it for real documents.** An audit after version 0.1.2
 found that it could not typeset an ordinary business document correctly, although its
@@ -161,8 +162,8 @@ configuration file as bytes. They have the limits above.
 ## Development
 
 Rust 1.89 or later is required, because dependencies need it. The tests of version 0.2.0
-were run on Linux (x86-64) and macOS (Apple silicon); on Windows, only those of the Python
-package were. The newest 0.2.x is maintained, and older versions get no fixes.
+were run on Linux (x86-64) and macOS (Apple silicon), those of version 0.2.1 on Linux (ARM);
+on Windows, only those of the Python package were. The newest 0.2.x is maintained, and older versions get no fixes.
 [SECURITY.md](SECURITY.md) says how to report a weakness.
 
 ```bash

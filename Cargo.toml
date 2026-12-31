@@ -132,14 +132,14 @@ fop-pdf-renderer = { path = "crates/fop-pdf-renderer", version = "0.2.1" }
 # External dependencies
 thiserror = "2.0"
 log = "0.4"
-quick-xml = { package = "oxixml-quickxml-compat", version = "0.2.0" }
-oxixml-fo = "0.2.0"
-oxixml-xslt = "0.2.0"
-oxixml-infoset = "0.2.0"
-oxixml-encoding = "0.2.0"
-oxixml-fn = "0.2.0"
-oxixml-catalog = "0.2.0"
-oxixml-xsd = "0.2.0"
+quick-xml = { package = "oxixml-quickxml-compat", version = "0.2.1" }
+oxixml-fo = "0.2.1"
+oxixml-xslt = "0.2.1"
+oxixml-infoset = "0.2.1"
+oxixml-encoding = "0.2.1"
+oxixml-fn = "0.2.1"
+oxixml-catalog = "0.2.1"
+oxixml-xsd = "0.2.1"
 criterion = "0.8"
 oxiarc-deflate = "0.4.2"
 oxiarc-jpeg = "0.4.2"

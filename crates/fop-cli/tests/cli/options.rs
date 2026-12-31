@@ -50,11 +50,12 @@ fn every_documented_option_exists() {
     documented.extend(long_options(include_str!(
         "../../../../docs/LIMITATIONS.md"
     )));
-    // Options of cargo, not of this program
+    // Options of cargo and of `examples/oxixml-fop-dag.sh`, not of this program
     for foreign in [
         "--all-features",
         "--all-targets",
         "--example",
+        "--keep-dir",
         "--path",
         "--no-default-features",
         "--nocapture",

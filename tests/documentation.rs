@@ -385,6 +385,7 @@ fn the_licence_is_the_official_text() {
     assert_eq!((text.len(), hash), (11_357, 0xf52f_7dd8_cdb5_ce00));
 }
 
+/// The programs are in the table, and any other file has a link.
 #[test]
 fn readme_lists_the_examples() {
     let readme = read("README.md");
@@ -397,12 +398,19 @@ fn readme_lists_the_examples() {
         .flat_map(|cell| cell.split(','))
         .map(|name| name.trim().trim_matches('`').to_string())
         .collect();
-    let present: BTreeSet<String> = entries("examples")
+    let (programs, others): (Vec<_>, Vec<_>) = entries("examples")
+        .into_iter()
+        .partition(|path| path.extension().is_some_and(|extension| extension == "rs"));
+    let present: BTreeSet<String> = programs
         .iter()
         .filter_map(|path| path.file_stem())
         .map(|stem| stem.to_string_lossy().into_owned())
         .collect();
     assert_eq!(listed, present);
+    for name in others.iter().filter_map(|path| path.file_name()) {
+        let link = format!("](examples/{})", name.to_string_lossy());
+        assert!(readme.contains(&link), "{link}");
+    }
 }
 
 /// The program that docs/README.md refers to does what it says.
