@@ -11,9 +11,10 @@ It is an independent implementation, compatible with the command line of
 [Apache FOP](https://xmlgraphics.apache.org/fop/). It is not a product of the
 Apache Software Foundation and does not produce the same output as Apache FOP.
 
-## Status of 0.2.1
+## Status of 0.2.2
 
-Version 0.2.1 of 31 December 2026 has the same functions as 0.2.0, an example that combines the
+Version 0.2.2 is in development; the last release is 0.2.1 of 31 December 2026. It has the
+same functions as 0.2.0, an example that combines the
 `fop` command with `oxixml`, and version 0.2.1 of the `oxixml` crates.
 
 **Check the output before you use it for real documents.** An audit after version 0.1.2

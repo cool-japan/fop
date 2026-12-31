@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "fop2"
-version = "0.2.1"
+version = "0.2.2"
 description = "XSL-FO to PDF, PostScript, SVG, PNG, JPEG and text, with the fop XSL-FO processor in Rust"
 readme = "README.md"
 requires-python = ">=3.9"
